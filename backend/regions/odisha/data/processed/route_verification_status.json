@@ -54,5 +54,9 @@
   "Astaranga__Bhadrak": {
     "status": "verified_clear",
     "note": "Set via dashboard"
+  },
+  "Udayakani__Bhadrak": {
+    "status": "verified_blocked",
+    "note": "Verified via AapdaDrishti Console"
   }
 }
