@@ -5,8 +5,9 @@ import MapView from "./components/MapView";
 import RouteDrawer from "./components/RouteDrawer";
 import RescuePanel from "./components/RescuePanel";
 import DisasterPredictor from "./components/DisasterPredictor";
-import ProvenanceBadge from "./components/ProvenanceBadge";
 import ErrorBoundary from "./components/ErrorBoundary";
+import AppShell from "./components/AppShell";
+import OverviewPage from "./components/OverviewPage";
 import "./theme.css";
 
 
@@ -27,7 +28,7 @@ const REGIONS = [
 
 export default function App() {
   const [region, setRegion] = useState("uttarakhand");
-  const [activeTab, setActiveTab] = useState("map"); // "map" | "rescue" | "matrix"
+  const [activeTab, setActiveTab] = useState("overview");
   const [villages, setVillages] = useState([]);
   const [sites, setSites] = useState([]);
   const [hazardZones, setHazardZones] = useState(null);
@@ -174,203 +175,30 @@ export default function App() {
   };
 
   const currentRegionMeta = REGIONS.find((r) => r.value === region) || REGIONS[0];
-  const redZoneVillages = villages.filter((v) => v.red_zone_level === "Red Zone");
   const totalPopAtRisk = villages.reduce((acc, v) => acc + (v.population || 0), 0);
 
   return (
-    <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--bg)", overflow: "hidden" }}>
-      {/* 1. FIXED TOP HEADER (Announcement + Navbar) */}
-      <header style={{ flexShrink: 0, zIndex: 100 }}>
-        {/* Top Announcement Strip */}
-        <div
-          style={{
-            background: "#0F172A",
-            color: "#E2E8F0",
-            padding: "5px 20px",
-            fontSize: "0.74rem",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-            fontFamily: "var(--font-mono)",
-            borderBottom: "1px solid #1E293B",
-          }}
-        >
-          
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <span style={{ color: "#475569" }}>|</span>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span
-                style={{
-                  width: "8px",
-                  height: "8px",
-                  borderRadius: "50%",
-                  background: isConnected ? "#10B981" : "#EF4444",
-                  boxShadow: isConnected ? "0 0 8px #10B981" : "0 0 8px #EF4444",
-                  display: "inline-block",
-                }}
-              />
-              <span style={{ color: isConnected ? "#34D399" : "#FCA5A5", fontWeight: 700 }}>
-                {isConnected ? "🟢 Live Backend Connected (:8000)" : "🔴 Backend Offline (Cache Active) _____ [ Reconnecting to server cold start can take up to 40s ]"}
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <span>Sync: {lastSyncTime}</span>
-            <ProvenanceBadge source="Census 2011 + OSM Road Network" type="verified" />
-          </div>
-        </div>
-
-        {/* Main Light Enterprise Navbar */}
-        <nav
-          style={{
-            background: "#FFFFFF",
-            borderBottom: "1px solid var(--border)",
-            padding: "8px 20px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
-            flexWrap: "wrap",
-            gap: "10px",
-          }}
-        >
-          {/* Brand Logo */}
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div
-              style={{
-                width: "32px",
-                height: "32px",
-                borderRadius: "8px",
-                background: "#0F172A",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                border: "1px solid #334155",
-              }}
-            >
-              <span style={{ fontSize: "1.1rem", color: "#00E5FF" }}>⬡</span>
-            </div>
-            <div>
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span style={{ fontFamily: "var(--font-display)", fontSize: "1.2rem", fontWeight: 700, color: "var(--text-headline)", letterSpacing: "-0.01em" }}>
-                  AapdaDrishti <span style={{ color: "var(--accent-blue)" }}>360</span>
-                </span>
-                <span style={{ fontSize: "0.62rem", fontWeight: 700, fontFamily: "var(--font-mono)", padding: "1px 6px", borderRadius: "10px", background: "var(--bg-tertiary)", color: "var(--accent-blue)", border: "1px solid rgba(2, 132, 199, 0.3)" }}>
-                  AI RESCUE OS
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* View Mode Switcher */}
-          <div style={{ display: "flex", alignItems: "center", gap: "4px", background: "var(--bg-secondary)", padding: "3px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-            <button
-              onClick={() => setActiveTab("map")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "map" ? "#0F172A" : "transparent",
-                color: activeTab === "map" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "map" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              🗺️ Tactical Relocation Map
-            </button>
-            <button
-              onClick={() => setActiveTab("rescue")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "rescue" ? "#0F172A" : "transparent",
-                color: activeTab === "rescue" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "rescue" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
-              🎥 Recorded Footage Review
-              {rescueCount > 0 && (
-                <span className="mono" style={{ background: "var(--red-zone)", color: "#FFF", fontSize: "0.65rem", padding: "1px 5px", borderRadius: "8px", fontWeight: 700 }}>
-                  {rescueCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("predictor")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "predictor" ? "#0F172A" : "transparent",
-                color: activeTab === "predictor" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "predictor" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              🔮 Disaster Predictor
-            </button>
-            <button
-              onClick={() => setActiveTab("matrix")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "matrix" ? "#0F172A" : "transparent",
-                color: activeTab === "matrix" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "matrix" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              📊 Logic & Provenance
-            </button>
-          </div>
-
-
-          {/* Region Switcher Pills */}
-          <div style={{ display: "flex", alignItems: "center", gap: "4px", background: "var(--bg-secondary)", padding: "3px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-            {REGIONS.map((r) => (
-              <button
-                key={r.value}
-                onClick={() => setRegion(r.value)}
-                style={{
-                  padding: "5px 12px",
-                  borderRadius: "var(--radius-sm)",
-                  border: "none",
-                  background: region === r.value ? "#FFFFFF" : "transparent",
-                  color: region === r.value ? "var(--text-headline)" : "var(--text-secondary)",
-                  fontWeight: region === r.value ? 700 : 500,
-                  fontSize: "0.78rem",
-                  cursor: "pointer",
-                  boxShadow: region === r.value ? "var(--shadow-sm)" : "none",
-                  transition: "all 0.15s ease",
-                }}
-              >
-                {r.icon} {r.label}
-              </button>
-            ))}
-          </div>
-        </nav>
-      </header>
-
-      {/* 2. MIDDLE CONTENT AREA (Flex 1, Fits exact viewport remaining height) */}
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: activeTab === "map" ? "hidden" : "auto", padding: activeTab === "map" ? "10px 18px" : "18px 24px" }}>
+    <AppShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      regions={REGIONS}
+      region={region}
+      onRegionChange={setRegion}
+      isConnected={isConnected}
+      lastSyncTime={lastSyncTime}
+    >
+      <main
+        className={`app-main${activeTab === "map" ? " app-main--map" : ""}`}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          overflow: activeTab === "map" ? "hidden" : "auto",
+          padding: activeTab === "overview" ? 0 : activeTab === "map" ? "10px 18px" : "18px 24px",
+        }}
+      >
+        {activeTab === "overview" && (
+          <OverviewPage onOpenMap={() => setActiveTab("map")} onOpenFootage={() => setActiveTab("rescue")} />
+        )}
         {/* VIEW 01: TACTICAL RELOCATION MAP */}
         {activeTab === "map" && (
           <div style={{ height: "100%", display: "flex", flexDirection: "column", gap: "10px", minHeight: 0 }}>
@@ -548,42 +376,7 @@ export default function App() {
         )}
       </main>
 
-      {/* 3. FIXED BOTTOM FOOTER (No white space below ever) */}
-      <footer
-        style={{
-          flexShrink: 0,
-          background: "#0F172A",
-          color: "#94A3B8",
-          padding: "7px 20px",
-          borderTop: "1px solid #1E293B",
-          fontSize: "0.75rem",
-          zIndex: 100,
-        }}
-      >
-        <div style={{ maxWidth: "1440px", margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "1rem", color: "#00E5FF" }}>⬡</span>
-            <strong style={{ color: "#FFFFFF", fontFamily: "var(--font-display)", fontSize: "0.85rem" }}>
-              AapdaDrishti 360
-            </strong>
-            <span style={{ color: "#475569" }}>·</span>
-          </div>
-
-          <div style={{ display: "flex", gap: "14px" }}>
-            <button onClick={() => setActiveTab("map")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Tactical Map</button>
-            <button onClick={() => setActiveTab("rescue")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Recorded Footage Review</button>
-            <button onClick={() => setActiveTab("predictor")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Disaster Predictor</button>
-            <button onClick={() => setActiveTab("matrix")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Logic & Provenance</button>
-          </div>
-
-
-
-          <div style={{ color: "#64748B", fontSize: "0.7rem", fontFamily: "var(--font-mono)" }}>
-            Built for National Disaster Response Force & Ministry of Home Affairs
-          </div>
-        </div>
-      </footer>
-    </div>
+    </AppShell>
   );
 }
 
