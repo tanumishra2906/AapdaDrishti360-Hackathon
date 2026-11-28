@@ -1,5 +1,21 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
+import {
+  CASE_STATUSES,
+  canDispatchCase,
+  createMissionRecord,
+  enrichDetectedCases,
+  getReviewAfterMissionCancellation,
+  getCaseType,
+  getOfficerReviewQueue,
+  getReviewStatus,
+  hasActiveMissionForCase,
+  hasDismissalReason,
+  MISSION_STATUSES,
+  normalizeMissions,
+  normalizeReviewRecords,
+  transitionMission,
+} from "./aiCaseUtils";
 
 const DISASTER_MODES = [
   { value: "accident", label: "Daylight RGB Person" },
@@ -110,7 +126,14 @@ function formatConfidence(confidence) {
   return `${Math.round(value > 1 ? value : value * 100)}%`;
 }
 
-export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatched, onCasesProcessed, onReviewsChanged }) {
+function formatTimestamp(value) {
+  if (!value) return "Not available";
+  if (/^\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(String(value))) return value;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+}
+
+export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatched, onCasesProcessed, onReviewsChanged, onMissionsChanged }) {
   const initialFeedList = DEMO_FEEDS[region] || DEMO_FEEDS.uttarakhand;
   const [consoleMode, setConsoleMode] = useState("upload");
   const [disasterType, setDisasterType] = useState("flood");
@@ -127,9 +150,19 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
   const [officerName] = useState("Field Officer");
   const [selectedUnitId, setSelectedUnitId] = useState(RESCUE_UNITS[0].id);
   const [missionAlert, setMissionAlert] = useState("");
+  const [cancelMissionId, setCancelMissionId] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
   const [storageError, setStorageError] = useState("");
-  const [reviews, setReviews] = useState(() => readLocal(`aapda_reviews_${region}`, {}));
-  const [missions, setMissions] = useState(() => readLocal(`aapda_missions_${region}`, []));
+  const [reviews, setReviews] = useState(() => {
+    const storedMissions = readLocal(`aapda_missions_${region}`, []);
+    return normalizeReviewRecords(
+      readLocal(`aapda_reviews_${region}`, {}),
+      normalizeMissions(storedMissions),
+    );
+  });
+  const [missions, setMissions] = useState(() => {
+    return normalizeMissions(readLocal(`aapda_missions_${region}`, []));
+  });
   const [expandedMissionId, setExpandedMissionId] = useState("");
   const [demoFeedId, setDemoFeedId] = useState(initialFeedList[0].id);
   const [demoTargetId, setDemoTargetId] = useState(initialFeedList[0].targets[0]?.id || "");
@@ -138,23 +171,39 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
   const handledJobId = useRef("");
   const onCasesProcessedRef = useRef(onCasesProcessed);
   const onCaseDispatchedRef = useRef(onCaseDispatched);
+  const onMissionsChangedRef = useRef(onMissionsChanged);
 
   const feedList = DEMO_FEEDS[region] || DEMO_FEEDS.uttarakhand;
   const demoFeed = feedList.find((feed) => feed.id === demoFeedId) || feedList[0];
   const demoTarget = demoFeed.targets.find((target) => target.id === demoTargetId) || demoFeed.targets[0];
   const selectedCase = uploadCases.find((item) => item.case_id === selectedCaseId) || uploadCases[0] || null;
   const selectedReview = selectedCase ? reviews[selectedCase.case_id] : null;
-  const isVerified = selectedReview?.status === "verified";
-  const isDismissed = selectedReview?.status === "dismissed";
-  const isSecondReview = selectedReview?.status === "second_review";
-  const isResponder = selectedReview?.status === "responder";
-  const survivorCases = uploadCases.filter((item) => reviews[item.case_id]?.status !== "responder");
-  const responderCount = uploadCases.length - survivorCases.length;
+  const selectedStatus = selectedCase ? getReviewStatus(selectedCase, reviews, missions) : "";
+  const isVerified = selectedStatus === CASE_STATUSES.VERIFIED;
+  const isDismissed = selectedStatus === CASE_STATUSES.DISMISSED;
+  const isSecondReview = selectedStatus === CASE_STATUSES.SECOND_REVIEW;
+  const isResponder = selectedStatus === CASE_STATUSES.RESPONDER;
+  const isMissionCreated = selectedStatus === CASE_STATUSES.MISSION_CREATED;
+  const dispatchAllowed = Boolean(
+    selectedCase
+      && job?.status === "completed"
+      && canDispatchCase(selectedCase, reviews, missions),
+  );
+  const reviewQueueCases = getOfficerReviewQueue(uploadCases, reviews, missions);
+  const survivorCases = uploadCases.filter((item) => ![
+    CASE_STATUSES.RESPONDER,
+    CASE_STATUSES.DISMISSED,
+    CASE_STATUSES.ARCHIVED,
+  ].includes(getReviewStatus(item, reviews, missions)));
+  const responderCount = uploadCases.filter((item) => (
+    getReviewStatus(item, reviews, missions) === CASE_STATUSES.RESPONDER
+  )).length;
 
   useEffect(() => {
     onCasesProcessedRef.current = onCasesProcessed;
     onCaseDispatchedRef.current = onCaseDispatched;
-  }, [onCasesProcessed, onCaseDispatched]);
+    onMissionsChangedRef.current = onMissionsChanged;
+  }, [onCasesProcessed, onCaseDispatched, onMissionsChanged]);
 
   useEffect(() => {
     if (!job?.job_id || ["completed", "failed"].includes(job.status)) return undefined;
@@ -175,14 +224,12 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
         setJob(latest);
         if (latest.status === "completed" && handledJobId.current !== latest.job_id) {
           handledJobId.current = latest.job_id;
-          const readyCases = (latest.detected_cases || []).map((detectedCase) => ({
-            ...detectedCase,
-            job_id: latest.job_id,
-            disaster_type: latest.disaster_type,
-            model_display_name: latest.model_display_name,
-            coordinate_source: detectedCase.coordinate_source || latest.coordinate_source,
-            source_label: "AI Processed Upload",
-          }));
+          const readyCases = enrichDetectedCases(latest.detected_cases, latest, {
+            sourceFilename: selectedFileName,
+            analysisMode: disasterType,
+            region,
+            reviews,
+          });
           setUploadCases(readyCases);
           setSelectedCaseId(readyCases[0]?.case_id || "");
           onCasesProcessedRef.current?.(readyCases);
@@ -207,7 +254,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
       active = false;
       window.clearInterval(intervalId);
     };
-  }, [job?.job_id, job?.status]);
+  }, [job?.job_id, job?.status, disasterType, region, reviews, selectedFileName]);
 
   const handleUpload = async (event) => {
     event.preventDefault();
@@ -261,6 +308,11 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
       return false;
     }
     setReviews(updated);
+    setUploadCases((currentCases) => currentCases.map((item) => (
+      item.case_id === caseId
+        ? { ...item, status: review.status, review_status: review.status }
+        : item
+    )));
     onReviewsChanged?.(updated);
     setStorageError("");
     return true;
@@ -268,20 +320,25 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
 
   const handleVerify = () => {
     if (!selectedCase) return;
+    const reviewedAt = new Date().toISOString();
     saveReview(selectedCase.case_id, {
-      status: "verified",
+      status: CASE_STATUSES.VERIFIED,
       officer: officerName,
-      reviewed_at: new Date().toISOString(),
+      reviewed_at: reviewedAt,
+      verified_at: reviewedAt,
+      verified_by: officerName,
     });
   };
 
   const handleDismiss = () => {
-    if (!selectedCase || !dismissReason.trim()) return;
+    if (!selectedCase || !hasDismissalReason(dismissReason)) return;
+    const reason = dismissReason.trim();
     if (saveReview(selectedCase.case_id, {
-      status: "dismissed",
+      status: CASE_STATUSES.DISMISSED,
       officer: officerName,
       reviewed_at: new Date().toISOString(),
-      dismissal_reason: dismissReason.trim(),
+      reason,
+      dismissal_reason: reason,
     })) {
       setDismissReason("");
     }
@@ -290,7 +347,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
   const handleSecondReview = () => {
     if (!selectedCase) return;
     saveReview(selectedCase.case_id, {
-      status: "second_review",
+      status: CASE_STATUSES.SECOND_REVIEW,
       officer: officerName,
       reviewed_at: new Date().toISOString(),
     });
@@ -299,38 +356,126 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
   const handleMarkResponder = () => {
     if (!selectedCase) return;
     saveReview(selectedCase.case_id, {
-      status: "responder",
+      status: CASE_STATUSES.RESPONDER,
       officer: officerName,
       reviewed_at: new Date().toISOString(),
     });
   };
 
   const handleDispatch = () => {
-    if (!selectedCase || !isVerified || isResponder || job?.status !== "completed") return;
+    if (!selectedCase) return;
+    if (hasActiveMissionForCase(missions, selectedCase)) {
+      setMissionAlert("An active mission already exists for this case.");
+      return;
+    }
+    if (!canDispatchCase(selectedCase, reviews, missions) || job?.status !== "completed") return;
     const unit = RESCUE_UNITS.find((item) => item.id === selectedUnitId) || RESCUE_UNITS[0];
-    const mission = {
-      mission_id: `MISSION-${Date.now().toString(36).toUpperCase()}`,
-      job_id: selectedCase.job_id,
-      case_id: selectedCase.case_id,
-      estimated_lat: selectedCase.estimated_lat,
-      estimated_lon: selectedCase.estimated_lon,
-      coordinate_source: selectedCase.coordinate_source || job.coordinate_source,
-      selected_rescue_unit: unit.name,
-      authorizing_officer: officerName,
-      creation_time: new Date().toISOString(),
-      estimated_eta_minutes: unit.etaMin,
-      status: "Mission Created",
-      region,
+    const createdAt = new Date().toISOString();
+    const previousReview = selectedReview || {
+      status: CASE_STATUSES.VERIFIED,
+      officer: officerName,
+      verified_by: officerName,
     };
+    const mission = createMissionRecord({
+      caseItem: selectedCase,
+      job,
+      unit,
+      officer: officerName,
+      review: previousReview,
+      region,
+      createdAt,
+    });
     const updatedMissions = [mission, ...missions];
     if (!writeLocal(`aapda_missions_${region}`, updatedMissions)) {
       setStorageError("Could not save the dispatch mission in this browser.");
       return;
     }
+    const updatedReviews = {
+      ...reviews,
+      [selectedCase.case_id]: {
+        ...previousReview,
+        status: CASE_STATUSES.MISSION_CREATED,
+        previous_status: previousReview.status || CASE_STATUSES.VERIFIED,
+        officer: previousReview.officer || officerName,
+        reviewed_at: createdAt,
+        verified_at: previousReview.verified_at || previousReview.reviewed_at || createdAt,
+        verified_by: previousReview.verified_by || previousReview.officer || officerName,
+        mission_id: mission.mission_id,
+      },
+    };
+    if (!writeLocal(`aapda_reviews_${region}`, updatedReviews)) {
+      writeLocal(`aapda_missions_${region}`, missions);
+      setStorageError("Could not save the mission-linked case review in this browser.");
+      return;
+    }
     setMissions(updatedMissions);
+    setReviews(updatedReviews);
+    setUploadCases((currentCases) => currentCases.map((item) => (
+      item.case_id === selectedCase.case_id
+        ? { ...item, status: CASE_STATUSES.MISSION_CREATED, review_status: CASE_STATUSES.MISSION_CREATED }
+        : item
+    )));
     setStorageError("");
-    setMissionAlert(`Mission Created · ${mission.mission_id} for ${selectedCase.case_id}.`);
+    setMissionAlert(`Mission ${MISSION_STATUSES.AUTHORIZED} · ${mission.mission_id} for ${selectedCase.case_id}.`);
     onCaseDispatchedRef.current?.(mission);
+    onReviewsChanged?.(updatedReviews);
+    onMissionsChangedRef.current?.(updatedMissions);
+  };
+
+  const handleMissionTransition = (mission, nextStatus, reason = "") => {
+    let updatedMission;
+    try {
+      updatedMission = transitionMission(mission, nextStatus, officerName, new Date().toISOString(), reason);
+    } catch (error) {
+      setMissionAlert(error.message);
+      return false;
+    }
+    const updatedMissions = missions.map((item) => (
+      item.mission_id === mission.mission_id ? updatedMission : item
+    ));
+    const updatedReviews = { ...reviews };
+    if (nextStatus === MISSION_STATUSES.CANCELLED) {
+      updatedReviews[mission.case_id] = getReviewAfterMissionCancellation(mission, officerName);
+    }
+    if (!writeLocal(`aapda_missions_${region}`, updatedMissions)) {
+      setStorageError("Could not update the mission in this browser.");
+      return false;
+    }
+    if (nextStatus === MISSION_STATUSES.CANCELLED && !writeLocal(`aapda_reviews_${region}`, updatedReviews)) {
+      writeLocal(`aapda_missions_${region}`, missions);
+      setStorageError("Could not restore the case review after cancellation.");
+      return false;
+    }
+    setMissions(updatedMissions);
+    if (nextStatus === MISSION_STATUSES.CANCELLED) {
+      setReviews(updatedReviews);
+      setUploadCases((currentCases) => currentCases.map((item) => (
+        item.case_id === mission.case_id
+          ? {
+            ...item,
+            status: updatedReviews[mission.case_id].status,
+            review_status: updatedReviews[mission.case_id].status,
+          }
+          : item
+      )));
+    }
+    setStorageError("");
+    setMissionAlert(`Mission ${mission.mission_id} updated to ${nextStatus}.`);
+    onMissionsChangedRef.current?.(updatedMissions);
+    setCancelMissionId("");
+    setCancelReason("");
+    return true;
+  };
+
+  const handleCancelMission = (mission) => {
+    if (!hasDismissalReason(cancelReason)) {
+      setMissionAlert("Enter a cancellation reason before cancelling this mission.");
+      return;
+    }
+    if (handleMissionTransition(mission, MISSION_STATUSES.CANCELLED, cancelReason)) {
+      setCancelMissionId("");
+      setCancelReason("");
+    }
   };
 
   const stage = job?.stage || job?.status || "Ready";
@@ -348,6 +493,24 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
     || selectedCase?.timestamp
     || selectedCase?.captured_at
     || selectedCase?.frame_timestamp;
+  const locationTelemetry = selectedCase?.coordinate_source || job?.coordinate_source;
+  const telemetrySummary = locationTelemetry === "uploaded_drone_telemetry"
+    ? "Available — drone telemetry was provided with the upload."
+    : locationTelemetry
+      ? "Unavailable — displayed coordinates are simulated."
+      : "Not reported by the processing job.";
+  const observationSummary = selectedCase?.frames_observed != null
+    ? `Observed across ${selectedCase.frames_observed} frames · ${formatConfidence(selectedCase.confidence)} confidence. ${selectedCase.qualification_summary || "The tracked-stability qualification was met."}`
+    : selectedCase?.qualification_summary || "Stable-track qualification details were not recorded for this earlier case.";
+  const caseActionPending = isVerified
+    ? "Select a rescue unit and create a dispatch mission."
+    : isMissionCreated
+      ? "A dispatch mission has already been created for this case."
+      : isResponder
+        ? "Rescue dispatch is disabled for cases marked as rescue personnel."
+        : isDismissed
+          ? "This case was dismissed; it is not eligible for dispatch."
+          : "Verify as a Potential Survivor, request a second review, mark as Rescue Personnel, or dismiss with a reason.";
 
   return (
     <div className="ai-review-console">
@@ -428,6 +591,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                     <strong style={{ color: "#38BDF8" }}>RECORDED FOOTAGE</strong>
                     <span>MODE: <strong style={{ color: "#E2E8F0" }}>{selectedModeLabel}</strong></span>
+                    {job?.status === "completed" && job.model_display_name && <span>MODEL: <strong style={{ color: "#E2E8F0" }}>{job.model_display_name}</strong></span>}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     {processingBusy && <span aria-label="AI processing" style={{ width: 13, height: 13, border: "2px solid #334155", borderTopColor: "#38BDF8", borderRadius: "50%", display: "inline-block", animation: "tacticalAiSpin .8s linear infinite" }} />}
@@ -474,52 +638,92 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                 <div className="ai-case-panel-heading">
                   <div className="eyebrow">ACTIVE CASE INSPECTION</div>
                   <h3>Detections in this video ({uploadCases.length})</h3>
-                  <div className="ai-case-panel-subtitle">{survivorCases.length} potential survivor cases · {responderCount} marked as rescue personnel</div>
+                  <div className="ai-case-panel-subtitle">
+                    {reviewQueueCases.length} awaiting review · {survivorCases.length} potential survivor cases · {responderCount} marked as rescue personnel
+                  </div>
+                  <div className="ai-case-human-review-note">
+                    AI creates review candidates. A field officer confirms operational action.
+                  </div>
                 </div>
                 <div className="ai-case-panel-scroll">
                 {uploadCases.length === 0 ? (
                   <div className="ai-case-empty">
-                    {processingBusy ? `${processingStatus} · cases will appear when analysis completes.` : job?.status === "completed" ? "No targets detected." : "Select and analyze a video to review its detections."}
+                    {processingBusy ? `${processingStatus} · cases will appear when analysis completes.` : job?.status === "completed" ? "No reviewable cases detected." : "Select and analyze a video to review its detections."}
                   </div>
                 ) : (
                   <>
-                    <div className="ai-case-list" aria-label="Detected cases">
-                      {uploadCases.map((item) => (
+                    <div className="ai-review-queue-title">OFFICER REVIEW QUEUE ({reviewQueueCases.length})</div>
+                    {reviewQueueCases.length === 0 ? (
+                      <div className="ai-case-empty">
+                        No cases are awaiting officer review. Resolved cases remain available through Detected Case Registry filters.
+                      </div>
+                    ) : (
+                    <div className="ai-case-list" aria-label="Officer review queue">
+                      {reviewQueueCases.map((item) => (
                         <button
                           key={item.case_id}
                           type="button"
                           onClick={() => { setSelectedCaseId(item.case_id); setDismissReason(""); }}
                           aria-pressed={selectedCase?.case_id === item.case_id}
-                          className={`ai-case-list-item${selectedCase?.case_id === item.case_id ? " is-selected" : ""}${reviews[item.case_id]?.status === "responder" ? " is-responder" : ""}`}
+                          className={`ai-case-list-item${selectedCase?.case_id === item.case_id ? " is-selected" : ""}`}
                         >
-                          <span><strong>{shortCaseId(item.case_id)}</strong><small>Potential Survivor · AI Candidate</small></span>
-                          <span className="ai-case-list-priority">{reviews[item.case_id]?.status === "responder" ? "Rescue Personnel" : item.priority_label || "Pending"}</span>
+                          <span>
+                            <strong>{shortCaseId(item.case_id)}</strong>
+                            <small>{item.case_type || getCaseType(item)} · {getReviewStatus(item, reviews, missions)}</small>
+                          </span>
+                          <span className="ai-case-list-priority">{item.priority_label || "Priority unavailable"}</span>
                         </button>
                       ))}
                     </div>
+                    )}
                     {selectedCase && (
                       <div className="ai-selected-case">
                         <div className="ai-selected-case-title">
-                          <h4>{selectedCase.case_type || "Potential Survivor"}</h4>
-                          <span className={`ai-review-badge ${isVerified ? "is-verified" : isDismissed ? "is-dismissed" : isResponder ? "is-responder" : isSecondReview ? "is-second-review" : ""}`}>
-                            {isResponder ? "Rescue Personnel" : isVerified ? "Verified" : isDismissed ? "Dismissed" : isSecondReview ? "Second Review" : "Pending Officer Review"}
+                          <h4>{selectedCase.case_type || getCaseType(selectedCase)}</h4>
+                          <span className={`ai-review-badge ${isVerified ? "is-verified" : isMissionCreated ? "is-mission-created" : isDismissed ? "is-dismissed" : isResponder ? "is-responder" : isSecondReview ? "is-second-review" : ""}`}>
+                            {selectedStatus}
                           </span>
                         </div>
-                        <p className="ai-selected-case-id">{shortCaseId(selectedCase.case_id)} · AI Candidate</p>
+                        <p className="ai-selected-case-id">
+                          {shortCaseId(selectedCase.case_id)} · {selectedCase.candidate_status || CASE_STATUSES.AI_CANDIDATE}
+                          {selectedCase.track_id != null ? ` · Track ${selectedCase.track_id}` : ""}
+                        </p>
                         <div className="ai-case-details-grid">
                           <Detail label="People count" value={selectedCase.people_count ?? "Not available"} />
                           <Detail label="Case type / disaster" value={selectedCase.case_type || selectedCase.disaster_type || "Not available"} />
+                          <Detail label="Source video" value={selectedCase.source_filename || selectedFileName || "Not available"} />
+                          <Detail label="Analysis model" value={selectedCase.model_display_name || "Not available"} />
                           <Detail label="Confidence" value={formatConfidence(selectedCase.confidence)} />
                           <Detail label="Priority" value={`${selectedCase.priority_label || "Not available"}${selectedCase.priority_score != null ? ` · ${selectedCase.priority_score}/100` : ""}`} />
-                          <Detail label="Evidence timestamp" value={evidenceTimestamp || "Not available"} />
+                          <Detail label="First seen in video" value={formatTimestamp(selectedCase.first_seen)} />
+                          <Detail label="Last seen in video" value={formatTimestamp(selectedCase.last_seen)} />
+                          <Detail label="Evidence timestamp" value={formatTimestamp(evidenceTimestamp)} />
+                          <Detail label="Observed / qualification" value={observationSummary} />
+                          <Detail label="Track IDs" value={selectedCase.track_ids?.length ? selectedCase.track_ids.join(", ") : selectedCase.track_id ?? "Not available"} />
                           <Detail label="Estimated coordinates" value={caseLocation} />
                           <Detail label="Coordinate source" value={selectedCase.coordinate_source || job?.coordinate_source || "Not available"} />
+                          <Detail label="Location telemetry" value={telemetrySummary} />
                         </div>
+                        <div className="ai-review-status" role="status">
+                          <strong>Current status:</strong> {selectedStatus}
+                          {selectedReview?.officer && (
+                            <span> · Reviewed by {selectedReview.officer} at {formatTimestamp(selectedReview.reviewed_at)}</span>
+                          )}
+                          {isDismissed && (
+                            <div><strong>Dismissal reason:</strong> {selectedReview.reason || selectedReview.dismissal_reason || "Not recorded"}</div>
+                          )}
+                          <div><strong>Action pending:</strong> {caseActionPending}</div>
+                        </div>
+                        {hasActiveMissionForCase(missions, selectedCase) && (
+                          <div role="status" className="ai-review-status">
+                            An active mission already exists for this case.
+                          </div>
+                        )}
                         <div className="ai-review-actions">
                           <div className="ai-button-row">
-                            <button type="button" onClick={handleVerify} disabled={isVerified || isResponder} style={reviewButton("#059669", isVerified || isResponder)}>Verify and Approve</button>
-                            <button type="button" onClick={handleSecondReview} disabled={isResponder} style={reviewButton("#B45309", isResponder)}>Mark for Second Review</button>
-                            <button type="button" onClick={handleMarkResponder} disabled={isResponder} style={reviewButton("#4F46E5", isResponder)}>{isResponder ? "Marked as Rescue Personnel" : "Mark as Rescue Personnel"}</button>
+                            <button type="button" onClick={handleVerify} disabled={isVerified || isResponder || isMissionCreated} style={reviewButton("#059669", isVerified || isResponder || isMissionCreated)}>Verify as Potential Survivor</button>
+                            <button type="button" onClick={handleSecondReview} disabled={isResponder || isMissionCreated} style={reviewButton("#B45309", isResponder || isMissionCreated)}>Send for Second Review</button>
+                            <button type="button" onClick={handleMarkResponder} disabled={isResponder || isMissionCreated} style={reviewButton("#4F46E5", isResponder || isMissionCreated)}>{isResponder ? "Marked as Rescue Personnel" : "Mark as Rescue Personnel"}</button>
                           </div>
                           <div className="ai-dismiss-row">
                             <input
@@ -527,24 +731,35 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                               onChange={(event) => setDismissReason(event.target.value)}
                               placeholder="Dismissal reason (required)"
                               aria-label="Dismissal reason"
+                              aria-required="true"
                               style={fieldInput}
                             />
-                            <button type="button" disabled={!dismissReason.trim() || isResponder} onClick={handleDismiss} style={reviewButton("#64748B", !dismissReason.trim() || isResponder)}>
+                            <button
+                              type="button"
+                              disabled={!hasDismissalReason(dismissReason) || isResponder || isMissionCreated}
+                              onClick={handleDismiss}
+                              style={reviewButton("#64748B", !hasDismissalReason(dismissReason) || isResponder || isMissionCreated)}
+                            >
                               Dismiss
                             </button>
                           </div>
-                          <div role="status" className="ai-review-status">
-                            {isResponder ? "Rescue personnel are excluded from survivor counts and dispatch." : isVerified ? `Verified by ${selectedReview.officer}` : isDismissed ? `Dismissed: ${selectedReview.dismissal_reason}` : isSecondReview ? "Flagged for second review. Dispatch remains disabled." : "AI Candidate · Pending Officer Review"}
-                          </div>
                         </div>
 
-                        {!isResponder && (
-                          <div className="ai-dispatch-section">
+                        <div className="ai-dispatch-section">
                           <div className="ai-dispatch-heading">SELECT RESCUE UNIT</div>
                           <div className="ai-rescue-unit-list">
                             {RESCUE_UNITS.map((unit) => (
                               <label key={unit.id} className={`ai-rescue-unit${selectedUnitId === unit.id ? " is-selected" : ""}`}>
-                                <span style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="radio" name={`rescue-unit-${region}`} checked={selectedUnitId === unit.id} onChange={() => setSelectedUnitId(unit.id)} />{unit.name}</span>
+                                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                  <input
+                                    type="radio"
+                                    name={`rescue-unit-${region}`}
+                                    checked={selectedUnitId === unit.id}
+                                    onChange={() => setSelectedUnitId(unit.id)}
+                                    disabled={!isVerified || isResponder || isMissionCreated || job?.status !== "completed"}
+                                  />
+                                  {unit.name}
+                                </span>
                                 <strong>ETA {unit.etaMin}m</strong>
                               </label>
                             ))}
@@ -552,14 +767,13 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                           <button
                             type="button"
                             onClick={handleDispatch}
-                            disabled={!isVerified || isResponder || job?.status !== "completed"}
-                            style={{ ...primaryButton(!isVerified || isResponder || job?.status !== "completed"), width: "100%", marginTop: 4 }}
-                            title={isResponder ? "Rescue personnel cannot be dispatched as a survivor case." : !isVerified ? "Verify and approve this detected case first." : ""}
+                            disabled={!dispatchAllowed}
+                            style={{ ...primaryButton(!dispatchAllowed), width: "100%", marginTop: 4 }}
+                            title={isResponder ? "Rescue personnel cannot be dispatched as a survivor case." : !isVerified ? "Verify this case as a Potential Survivor first." : isMissionCreated ? "A mission has already been created for this case." : ""}
                           >
                             Create Dispatch Mission
                           </button>
-                          </div>
-                        )}
+                        </div>
                         <details className="ai-technical-details">
                           <summary>Technical details</summary>
                           <div>Full case ID: {selectedCase.case_id}</div>
@@ -659,7 +873,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
           <div className="ai-mission-table-wrap">
             <table className="ai-mission-table">
               <thead><tr>
-                {["Mission", "Case", "Rescue unit", "ETA", "Status", "Created", "Details"].map((label) => <th key={label}>{label}</th>)}
+                {["Mission", "Case", "Rescue unit", "ETA", "Status", "Created", "Action"].map((label) => <th key={label}>{label}</th>)}
               </tr></thead>
               <tbody>
                 {missions.map((mission) => (
@@ -668,22 +882,74 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                       <td className="mono"><strong>{shortCaseId(mission.mission_id)}</strong></td>
                       <td>{shortCaseId(mission.case_id)}</td>
                       <td>{mission.selected_rescue_unit}</td>
-                      <td><span className="ai-mission-eta">{mission.estimated_eta_minutes}m</span></td>
-                      <td>{mission.status || "Mission Created"}</td>
-                      <td>{mission.creation_time ? new Date(mission.creation_time).toLocaleString() : "Not available"}</td>
+                      <td><span className="ai-mission-eta">{mission.eta ?? mission.estimated_eta_minutes}m</span></td>
                       <td>
-                        <button type="button" className="ai-mission-details-button" aria-expanded={expandedMissionId === mission.mission_id} onClick={() => setExpandedMissionId((current) => current === mission.mission_id ? "" : mission.mission_id)}>
-                          {expandedMissionId === mission.mission_id ? "Hide" : "View Details"}
-                        </button>
+                        {mission.status || MISSION_STATUSES.AUTHORIZED}
+                        {[MISSION_STATUSES.AUTHORIZED, MISSION_STATUSES.IN_TRANSIT, MISSION_STATUSES.REACHED_TARGET].includes(mission.status) && (
+                          <small style={{ display: "block", maxWidth: 220, color: "var(--text-secondary)" }}>
+                            An active mission already exists for this case.
+                          </small>
+                        )}
+                      </td>
+                      <td>{mission.created_at ? new Date(mission.created_at).toLocaleString() : "Not available"}</td>
+                      <td>
+                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+                          {mission.status === MISSION_STATUSES.AUTHORIZED && (
+                            <button type="button" className="ai-mission-details-button" onClick={() => handleMissionTransition(mission, MISSION_STATUSES.IN_TRANSIT)}>Mark In Transit</button>
+                          )}
+                          {mission.status === MISSION_STATUSES.IN_TRANSIT && (
+                            <button type="button" className="ai-mission-details-button" onClick={() => handleMissionTransition(mission, MISSION_STATUSES.REACHED_TARGET)}>Mark Reached</button>
+                          )}
+                          {mission.status === MISSION_STATUSES.REACHED_TARGET && (
+                            <button type="button" className="ai-mission-details-button" onClick={() => handleMissionTransition(mission, MISSION_STATUSES.COMPLETED)}>Mark Completed</button>
+                          )}
+                          {[MISSION_STATUSES.AUTHORIZED, MISSION_STATUSES.IN_TRANSIT, MISSION_STATUSES.REACHED_TARGET].includes(mission.status) && (
+                            <button type="button" className="ai-mission-details-button" onClick={() => {
+                              setCancelMissionId((current) => current === mission.mission_id ? "" : mission.mission_id);
+                              setCancelReason("");
+                              setExpandedMissionId(mission.mission_id);
+                            }}>Cancel Mission</button>
+                          )}
+                          <button type="button" className="ai-mission-details-button" aria-expanded={expandedMissionId === mission.mission_id} onClick={() => setExpandedMissionId((current) => current === mission.mission_id ? "" : mission.mission_id)}>
+                            {expandedMissionId === mission.mission_id ? "Hide Details" : "View Details"}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                     {expandedMissionId === mission.mission_id && (
                       <tr className="ai-mission-details-row">
                         <td colSpan={7}>
                           <div><strong>Full job ID:</strong> {mission.job_id || "Not available"}</div>
+                          <div><strong>Source video:</strong> {mission.source_filename || "Not available"}</div>
+                          <div><strong>Target type:</strong> {mission.target_type || "Potential Survivor"}</div>
                           <div><strong>Estimated coordinates:</strong> {formatCoordinates(mission.estimated_lat, mission.estimated_lon)}</div>
                           <div><strong>Coordinate source:</strong> {mission.coordinate_source || "Not available"}</div>
-                          <div><strong>Authorizing officer:</strong> {mission.authorizing_officer || "Not available"}</div>
+                          <div><strong>Authorizing officer:</strong> {mission.officer || mission.authorizing_officer || "Not available"}</div>
+                          <div><strong>Last status update:</strong> {mission.status_updated_at ? new Date(mission.status_updated_at).toLocaleString() : "Not available"}</div>
+                          {mission.cancellation_reason && <div><strong>Cancellation reason:</strong> {mission.cancellation_reason}</div>}
+                          <div style={{ marginTop: 8 }}><strong>Status history</strong>
+                            <ol style={{ margin: "5px 0 0", paddingLeft: 20 }}>
+                              {(mission.status_history || []).map((entry, index) => (
+                                <li key={`${entry.timestamp}-${index}`}>
+                                  {entry.status} · {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : "Time unavailable"} · {entry.operator || "Field Officer"}
+                                </li>
+                              ))}
+                            </ol>
+                          </div>
+                          {cancelMissionId === mission.mission_id && (
+                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: 7, marginTop: 10 }}>
+                              <label style={{ ...fieldLabel, flex: "1 1 260px" }}>
+                                Cancellation reason (required)
+                                <input
+                                  value={cancelReason}
+                                  onChange={(event) => setCancelReason(event.target.value)}
+                                  placeholder="Enter why this mission is being cancelled"
+                                  style={fieldInput}
+                                />
+                              </label>
+                              <button type="button" className="ai-mission-details-button" disabled={!hasDismissalReason(cancelReason)} onClick={() => handleCancelMission(mission)}>Confirm Cancellation</button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     )}

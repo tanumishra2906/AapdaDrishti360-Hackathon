@@ -70,7 +70,9 @@ async function aiRequest(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.detail || `AI request failed (${res.status}).`);
+    const error = new Error(data.detail || `AI request failed (${res.status}).`);
+    error.status = res.status;
+    throw error;
   }
   return data;
 }
@@ -115,6 +117,7 @@ export const api = {
       body: formData,
     }),
   getAIJob: (jobId) => aiRequest(`/ai/jobs/${encodeURIComponent(jobId)}`),
+  deleteAIJob: (jobId) => aiRequest(`/ai/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
   getAIOutputUrl: (path) => new URL(path, workingBase || HOST_CANDIDATES[0]).toString(),
   setVerification: (region, village, site, status, note = "") =>
     request(region, "/verification", {
