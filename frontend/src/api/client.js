@@ -62,6 +62,19 @@ async function request(region, path, options = {}) {
   }
 }
 
+async function aiRequest(path, options = {}) {
+  const base = workingBase || HOST_CANDIDATES[0];
+  const res = await fetch(`${base}${path}`, {
+    headers: { Accept: "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `AI request failed (${res.status}).`);
+  }
+  return data;
+}
+
 export const api = {
   checkHealth: async () => {
     for (const base of HOST_CANDIDATES) {
@@ -96,6 +109,13 @@ export const api = {
   getRouteGeometry: (region, village) => request(region, `/routes/${village}/geometry`),
   getVillageBoundaries: (region) => request(region, "/villages/boundaries"),
   getSiteBoundaries: (region) => request(region, "/sites/boundaries"),
+  createAIJob: (formData) =>
+    aiRequest("/ai/jobs", {
+      method: "POST",
+      body: formData,
+    }),
+  getAIJob: (jobId) => aiRequest(`/ai/jobs/${encodeURIComponent(jobId)}`),
+  getAIOutputUrl: (path) => new URL(path, workingBase || HOST_CANDIDATES[0]).toString(),
   setVerification: (region, village, site, status, note = "") =>
     request(region, "/verification", {
       method: "POST",

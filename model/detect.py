@@ -41,6 +41,7 @@ import json
 import os
 import time
 import math
+from pathlib import Path
 from datetime import datetime
 from collections import defaultdict, deque
 
@@ -49,6 +50,8 @@ import numpy as np
 from ultralytics import YOLO
 from huggingface_hub import hf_hub_download
 
+
+MODEL_DIR = Path(__file__).resolve().parent / "models"
 
 # ---------- Simulated drone parameters ----------
 DRONE_START_LAT = 30.2842
@@ -104,7 +107,7 @@ FLOOD_PROXIMITY_RATIO = 0.30
 
 # ---------- Flood/water model ----------
 # duchieu260503/Flood-detection (GitHub) ships best.pt directly in-repo.
-FLOOD_MODEL_LOCAL_PATH = "models/flood.pt"
+FLOOD_MODEL_LOCAL_PATH = MODEL_DIR / "flood.pt"
 
 # ---------- Thermal model ----------
 THERMAL_MODEL_REPO = "pitangent-ds/YOLOv8-human-detection-thermal"
@@ -115,7 +118,7 @@ THERMAL_MODEL_FILE = "model.pt"
 # Validation metrics (composite val set): mAP50 0.995, mAP50-95 0.963,
 # precision 0.997, recall 0.996 — measured on SYNTHETIC composite images,
 # not yet confirmed on real rubble/debris footage. See README Section 6a.
-DEBRIS_MODEL_LOCAL_PATH = "models/debris.pt"
+DEBRIS_MODEL_LOCAL_PATH = MODEL_DIR / "debris.pt"
 
 # ---------- Disaster-type → model-set mapping ----------
 # Only the model(s) listed for the selected disaster type are loaded and run.
@@ -528,14 +531,13 @@ def load_detection_model(person_mode):
     elif person_mode == "debris":
         model = load_debris_model()
         if model is None:
-            print("ERROR: earthquake mode selected but debris model failed to load. Exiting.")
-            raise SystemExit(1)
+            raise RuntimeError("Earthquake mode selected but the debris model could not be loaded.")
         return model, None  # single-class model, no filtering needed
 
     else:
         print("Loading RGB detection model (yolov8n.pt)...")
         # NOTE: yolov8n.pt is COCO-trained (ground-level people) — see aerial-accuracy note near top of file
-        model = YOLO("models/yolov8n.pt")
+        model = YOLO(str(MODEL_DIR / "yolov8n.pt"))
         return model, [0]  # COCO person class
 
 
@@ -554,31 +556,45 @@ def load_hazard_model(hazard_type):
         return None
 
 
-def save_case_log(case_log, output_path="rescue_cases.json"):
+def save_case_log(case_log, output_path="rescue_cases.json", coordinate_source="simulated_coordinates"):
     """Writes case_log to structured JSON so it can be consumed by the
-    relocation-planning dashboard as a separate panel. GPS coordinates here
-    are DRONE-SIMULATION coordinates (see DRONE_START_LAT/LON), not real
-    telemetry - flagged explicitly so this is never mistaken for live data."""
+    relocation-planning dashboard as a separate panel."""
     serializable = []
-    for case in case_log:
+    for index, case in enumerate(case_log, start=1):
         c = dict(case)
         c["track_ids"] = list(c["track_ids"])  # tuple -> list for JSON
-        c["location_source"] = "simulated_drone_coordinates_anchored_near_Rudraprayag"
+        c.setdefault("case_id", f"CASE-{index:03d}")
+        c["location_source"] = coordinate_source
+        c["coordinate_source"] = coordinate_source
         serializable.append(c)
 
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with open(output_path, "w") as f:
         json.dump(serializable, f, indent=2)
     print(f"\nSaved {len(serializable)} cases to {output_path}")
 
 
 def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4,
-                   evidence_dir="evidence", blur_faces=False, disaster_type="accident"):
+                   evidence_dir="evidence", blur_faces=False, disaster_type="accident",
+                   headless=False, base_lat=None, base_lon=None, altitude_m=None,
+                   camera_fov_degrees=None, job_id=None):
     model_set = DISASTER_MODEL_SETS[disaster_type]
     person_mode = model_set["person_mode"]
     hazard_type = model_set["hazard"]
 
     model, class_filter = load_detection_model(person_mode)
     hazard_model = load_hazard_model(hazard_type)
+    if model is None:
+        raise RuntimeError(f"No person detection model is available for {disaster_type}.")
+
+    model_names = {
+        "accident": "YOLOv8n Person",
+        "flood": "YOLOv8n Person + Flood Detection",
+        "fire": "YOLOv8n Person + YOLOv26 Fire/Smoke",
+        "night": "YOLOv8 Thermal Person",
+        "earthquake": "Debris/Partial Survivor YOLOv8n",
+    }
+    model_display_name = model_names[disaster_type]
 
     face_cascade = None
     if blur_faces:
@@ -590,8 +606,7 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
 
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
-        print(f"ERROR: Could not open video source: {source}")
-        return
+        raise RuntimeError(f"Could not open video source: {source}")
 
     is_webcam = isinstance(source, int)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -600,6 +615,7 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
     writer = None
 
     os.makedirs(evidence_dir, exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
     track_streak = defaultdict(int)
     track_first_seen = {}
@@ -614,7 +630,15 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
     frame_count = 0
     processed_frame_times = deque(maxlen=60)
     start_time = time.time()
-    drone_lat, drone_lon = DRONE_START_LAT, DRONE_START_LON
+    drone_lat = DRONE_START_LAT if base_lat is None else base_lat
+    drone_lon = DRONE_START_LON if base_lon is None else base_lon
+    drone_altitude = DRONE_ALTITUDE_M if altitude_m is None else altitude_m
+    camera_fov = CAMERA_FOV_DEGREES if camera_fov_degrees is None else camera_fov_degrees
+    coordinate_source = (
+        "simulated_coordinates_near_Rudraprayag"
+        if base_lat is None or base_lon is None
+        else "uploaded_drone_telemetry"
+    )
 
     source_fps = cap.get(cv2.CAP_PROP_FPS)
     target_frame_time = (1.0 / source_fps) if (not is_webcam and source_fps and source_fps > 0) else None
@@ -761,7 +785,7 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
                 )
 
                 dx_m, dy_m = pixel_to_gps_offset(center_px_x, center_px_y, width, height,
-                                                  DRONE_ALTITUDE_M, CAMERA_FOV_DEGREES)
+                                                  drone_altitude, camera_fov)
                 d_lat, d_lon = meters_to_latlon_offset(dx_m, dy_m, drone_lat)
                 est_lat, est_lon = drone_lat + d_lat, drone_lon + d_lon
                 error_radius_m = estimate_error_radius(center_px_x, center_px_y, width, height)
@@ -772,7 +796,10 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
 
                 hazard_labels_only = [h for h, _ in all_hazard_matches]
 
+                case_index = len(case_log) + 1
+                case_id = f"{job_id}-CASE-{case_index:03d}" if job_id else f"CASE-{case_index:03d}"
                 case_log.append({
+                    "case_id": case_id,
                     "people_count": len(best_cluster), "track_ids": cluster_ids,
                     "confidence": round(avg_confidence, 2), "exposure_risk": round(avg_exposure, 2),
                     "hazard_flags": list(set(hazard_labels_only)),
@@ -784,6 +811,7 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
                     "estimated_lon": round(est_lon, 6), "error_radius_m": error_radius_m,
                     "faces_blurred": bool(blur_faces),
                     "disaster_type": disaster_type,
+                    "coordinate_source": coordinate_source,
                     "retention_note": "human_verification_required_before_dispatch",
                 })
 
@@ -802,9 +830,13 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
             measured_fps = frame_count / elapsed if elapsed > 0 else 15
             real_fps = max(5, min(measured_fps, 30)) if is_webcam else (cap.get(cv2.CAP_PROP_FPS) or 20)
             writer = cv2.VideoWriter(output_path, fourcc, real_fps, (width, height))
+            if not writer.isOpened():
+                cap.release()
+                raise RuntimeError(f"Could not create processed video at {output_path}.")
 
         writer.write(frame)
-        cv2.imshow("AapdaDrishti - Square Evidence (press q to quit)", frame)
+        if not headless:
+            cv2.imshow("AapdaDrishti - Square Evidence (press q to quit)", frame)
 
         processed_frame_times.append(time.time() - frame_start)
         if frame_count % 60 == 0 and processed_frame_times:
@@ -820,13 +852,14 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
             if sleep_time > 0:
                 time.sleep(sleep_time)
 
-        if cv2.waitKey(1) & 0xFF == ord('q'):
+        if not headless and cv2.waitKey(1) & 0xFF == ord('q'):
             break
 
     cap.release()
     if writer:
         writer.release()
-    cv2.destroyAllWindows()
+    if not headless:
+        cv2.destroyAllWindows()
 
     total_elapsed = time.time() - start_time
     overall_fps = frame_count / total_elapsed if total_elapsed > 0 else 0
@@ -843,7 +876,16 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
               f"{case['people_count']} people, ({case['estimated_lat']}, {case['estimated_lon']}) "
               f"± {case['error_radius_m']}m{hazard_note}{still_note}")
         print(f"      breakdown: {case['priority_breakdown']}")
-    save_case_log(case_log, output_path=os.path.join(evidence_dir, "rescue_cases.json"))
+    rescue_cases_path = os.path.join(evidence_dir, "rescue_cases.json")
+    save_case_log(case_log, output_path=rescue_cases_path, coordinate_source=coordinate_source)
+    return {
+        "detected_cases": case_log,
+        "processed_video_path": str(Path(output_path).resolve()),
+        "rescue_cases_path": str(Path(rescue_cases_path).resolve()),
+        "model_display_name": model_display_name,
+        "processing_time_seconds": round(total_elapsed, 2),
+        "coordinate_source": coordinate_source,
+    }
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="AapdaDrishti Phase 4 v3 - Disaster-Aware Model Switching + Explainable Priority")

@@ -25,6 +25,7 @@ pnpm-debug.log*
 __pycache__/
 *.py[cod]
 *.pyo
+backend/ai_outputs/
 
 venv/
 .venv/

@@ -10,5 +10,9 @@ networkx
 osmnx
 rasterio
 opencv-python-headless
+ultralytics
+huggingface-hub
+lap
+imageio-ffmpeg
 google-genai
 requests

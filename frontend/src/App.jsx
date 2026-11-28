@@ -219,7 +219,7 @@ export default function App() {
 
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             <span>Sync: {lastSyncTime}</span>
-            <ProvenanceBadge source="Census 2011 & OSRM Verified" type="verified" />
+            <ProvenanceBadge source="Census 2011 + OSM Road Network" type="verified" />
           </div>
         </div>
 
@@ -300,7 +300,7 @@ export default function App() {
                 gap: "6px",
               }}
             >
-              🚁 Live Drone AI & Dispatch
+              🎥 Recorded Footage Review
               {rescueCount > 0 && (
                 <span className="mono" style={{ background: "var(--red-zone)", color: "#FFF", fontSize: "0.65rem", padding: "1px 5px", borderRadius: "8px", fontWeight: 700 }}>
                   {rescueCount}
@@ -390,7 +390,7 @@ export default function App() {
                 <MiniKpi label="Monitored" value={villages.length} color="var(--accent-blue)" />
                 <MiniKpi label="Pop at Risk" value={totalPopAtRisk.toLocaleString()} color="var(--red-zone)" />
                 <MiniKpi label="Safe Sites" value={sites.length} color="var(--safe)" />
-                <MiniKpi label="Casualties" value={rescueCount} color="var(--warning)" />
+                <MiniKpi label="Detected Cases" value={rescueCount} color="var(--warning)" />
               </div>
             </div>
 
@@ -450,7 +450,7 @@ export default function App() {
           </div>
         )}
 
-        {/* VIEW 02: POST-DISASTER RESCUE TRIAGE & CASUALTY VERIFICATION */}
+        {/* VIEW 02: DETECTED CASE REVIEW & RESCUE COORDINATION */}
         {activeTab === "rescue" && (
           <div style={{ maxWidth: "1440px", margin: "0 auto", width: "100%" }}>
             <div style={{ marginBottom: "16px" }}>
@@ -458,14 +458,14 @@ export default function App() {
                 Post-Disaster AI Search & Rescue
               </div>
               <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.6rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
-                Post-Disaster Rescue Triage & Casualty Verification Console
+                Detection Review & Rescue Coordination
               </h2>
               <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", margin: "4px 0 0" }}>
-                Every casualty is assigned an urgency score based on stillness telemetry and proximity to active hazards. Field responders can review evidence footage, verify coordinates, and authorize deployment.
+                Review estimated detections from recorded footage, verify a selected case, and create a local dispatch mission only after officer approval.
               </p>
             </div>
             <ErrorBoundary>
-              <RescuePanel region={region} />
+              <RescuePanel key={region} region={region} />
             </ErrorBoundary>
           </div>
         )}
@@ -535,8 +535,8 @@ export default function App() {
                       <td style={{ padding: "10px 12px" }}><strong>Dashed Border Line</strong></td>
                     </tr>
                     <tr>
-                      <td style={{ padding: "10px 12px" }}><strong>Drone Casualties</strong></td>
-                      <td style={{ padding: "10px 12px" }}>Edge Machine Vision Telemetry</td>
+                      <td style={{ padding: "10px 12px" }}><strong>AI-Detected Cases</strong></td>
+                      <td style={{ padding: "10px 12px" }}>Recorded footage model inference</td>
                       <td style={{ padding: "10px 12px" }}><span style={{ color: "var(--warning)", fontWeight: 700 }}>Inferred Telemetry</span></td>
                       <td style={{ padding: "10px 12px" }}>Target Reticle + Error Radius (±m)</td>
                     </tr>
@@ -571,7 +571,7 @@ export default function App() {
 
           <div style={{ display: "flex", gap: "14px" }}>
             <button onClick={() => setActiveTab("map")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Tactical Map</button>
-            <button onClick={() => setActiveTab("rescue")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Live Drone & Dispatch</button>
+            <button onClick={() => setActiveTab("rescue")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Recorded Footage Review</button>
             <button onClick={() => setActiveTab("predictor")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Disaster Predictor</button>
             <button onClick={() => setActiveTab("matrix")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Logic & Provenance</button>
           </div>

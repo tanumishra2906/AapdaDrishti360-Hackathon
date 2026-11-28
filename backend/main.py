@@ -15,15 +15,36 @@ import geopandas as gpd
 import json
 import os
 import importlib
-from fastapi import UploadFile, File, Form
+import logging
+import math
+import shutil
+import subprocess
 import tempfile
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from fastapi import UploadFile, File, Form, status
+from fastapi.staticfiles import StaticFiles
 
 REGIONS = {"uttarakhand", "odisha"}
+BACKEND_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = BACKEND_DIR.parent
+AI_OUTPUT_DIR = BACKEND_DIR / "ai_outputs"
+AI_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+MAX_AI_UPLOAD_BYTES = 100 * 1024 * 1024
+ALLOWED_AI_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi"}
+AI_DISASTER_TYPES = {"accident", "flood", "earthquake", "fire", "night"}
+AI_JOBS = {}
+AI_JOBS_LOCK = threading.Lock()
+AI_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aapda-ai")
+LOGGER = logging.getLogger("aapdadrishti.ai")
 
 def get_proc(region: str):
     if region not in REGIONS:
         raise HTTPException(status_code=404, detail=f"Unknown region '{region}'. Valid: {sorted(REGIONS)}")
-    return f"regions/{region}/data/processed"
+    return str(BACKEND_DIR / "regions" / region / "data" / "processed")
 
 def _file_path(region: str, name: str):
     return os.path.join(get_proc(region), name)
@@ -47,18 +68,183 @@ app = FastAPI(
                  "Built for PS 26191 (SIH 2026).",
     version="0.2.0",
 )
+app.mount("/ai/outputs", StaticFiles(directory=str(AI_OUTPUT_DIR)), name="ai-outputs")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
         "https://aapdadrishti360.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _update_ai_job(job_id: str, **updates):
+    with AI_JOBS_LOCK:
+        job = AI_JOBS.get(job_id)
+        if job is not None:
+            job.update(updates)
+
+
+def _convert_video_for_browser(source_path: Path, destination_path: Path):
+    """Transcode OpenCV's intermediate MP4 to broadly playable H.264."""
+    import imageio_ffmpeg
+
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    result = subprocess.run(
+        [
+            ffmpeg, "-y", "-i", str(source_path), "-c:v", "libx264",
+            "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", "-an", str(destination_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0 or not destination_path.is_file() or destination_path.stat().st_size == 0:
+        detail = result.stderr[-2000:] if result.stderr else "ffmpeg produced no output."
+        raise RuntimeError(f"Could not create browser-playable H.264 video: {detail}")
+
+
+def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_dir: Path,
+                    base_lat, base_lon, altitude_m, camera_fov_degrees):
+    _update_ai_job(job_id, status="processing", stage="Running AI detection")
+    try:
+        import sys
+
+        if str(PROJECT_ROOT) not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT))
+        detector = importlib.import_module("model.detect")
+        intermediate_video = job_dir / "annotated_intermediate.mp4"
+        result = detector.run_detection(
+            str(raw_video_path),
+            output_path=str(intermediate_video),
+            evidence_dir=str(job_dir / "evidence"),
+            disaster_type=disaster_type,
+            headless=True,
+            base_lat=base_lat,
+            base_lon=base_lon,
+            altitude_m=altitude_m,
+            camera_fov_degrees=camera_fov_degrees,
+            job_id=job_id,
+        )
+
+        _update_ai_job(job_id, stage="Building cases")
+        processed_video = job_dir / "processed.mp4"
+        _convert_video_for_browser(intermediate_video, processed_video)
+        intermediate_video.unlink(missing_ok=True)
+        Path(result["rescue_cases_path"]).replace(job_dir / "rescue_cases.json")
+        cases_path = job_dir / "rescue_cases.json"
+        with cases_path.open("r", encoding="utf-8") as cases_file:
+            detected_cases = json.load(cases_file)
+        raw_video_path.unlink(missing_ok=True)
+
+        coordinate_source = (
+            "uploaded_drone_telemetry"
+            if base_lat is not None and base_lon is not None
+            else "simulated_coordinates_near_Rudraprayag"
+        )
+        _update_ai_job(
+            job_id,
+            status="completed",
+            stage="Completed",
+            model_display_name=result["model_display_name"],
+            processed_video_url=f"/ai/outputs/{job_id}/processed.mp4",
+            detected_cases=detected_cases,
+            processing_time_seconds=result["processing_time_seconds"],
+            coordinate_source=coordinate_source,
+        )
+    except Exception as exc:
+        LOGGER.exception("AI processing job %s failed", job_id)
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_ai_job(job_id, status="failed", stage="Failed", error=str(exc))
+    finally:
+        raw_video_path.unlink(missing_ok=True)
+
+
+@app.post("/ai/jobs", status_code=status.HTTP_202_ACCEPTED)
+async def create_ai_job(
+    video: UploadFile = File(...),
+    disaster_type: str = Form(...),
+    base_lat: Optional[float] = Form(None),
+    base_lon: Optional[float] = Form(None),
+    altitude_m: Optional[float] = Form(None),
+    camera_fov_degrees: Optional[float] = Form(None),
+):
+    extension = Path(video.filename or "").suffix.lower()
+    if extension not in ALLOWED_AI_VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Upload an MP4, MOV, or AVI video.")
+    if disaster_type not in AI_DISASTER_TYPES:
+        raise HTTPException(status_code=422, detail=f"disaster_type must be one of {sorted(AI_DISASTER_TYPES)}.")
+    if (base_lat is None) != (base_lon is None):
+        raise HTTPException(status_code=422, detail="base_lat and base_lon must be provided together.")
+    if any(value is not None and not math.isfinite(value) for value in (base_lat, base_lon, altitude_m, camera_fov_degrees)):
+        raise HTTPException(status_code=422, detail="Drone telemetry values must be finite numbers.")
+    if base_lat is not None and not -90 <= base_lat <= 90:
+        raise HTTPException(status_code=422, detail="base_lat must be between -90 and 90.")
+    if base_lon is not None and not -180 <= base_lon <= 180:
+        raise HTTPException(status_code=422, detail="base_lon must be between -180 and 180.")
+    if altitude_m is not None and altitude_m <= 0:
+        raise HTTPException(status_code=422, detail="altitude_m must be greater than zero.")
+    if camera_fov_degrees is not None and not 1 <= camera_fov_degrees < 180:
+        raise HTTPException(status_code=422, detail="camera_fov_degrees must be between 1 and 179.")
+
+    job_id = uuid.uuid4().hex
+    job_dir = AI_OUTPUT_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=False)
+    raw_video_path = job_dir / f"upload{extension}"
+    total_bytes = 0
+    try:
+        with raw_video_path.open("wb") as upload_file:
+            while True:
+                chunk = await video.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_AI_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Video exceeds the 100-MB upload limit.")
+                upload_file.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="The uploaded video is empty.")
+    except Exception:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    finally:
+        await video.close()
+
+    with AI_JOBS_LOCK:
+        AI_JOBS[job_id] = {
+            "job_id": job_id,
+            "disaster_type": disaster_type,
+            "status": "queued",
+            "stage": "Queued",
+        }
+    AI_EXECUTOR.submit(
+        _process_ai_job,
+        job_id,
+        disaster_type,
+        raw_video_path,
+        job_dir,
+        base_lat,
+        base_lon,
+        altitude_m,
+        camera_fov_degrees,
+    )
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/ai/jobs/{job_id}")
+def get_ai_job(job_id: str):
+    with AI_JOBS_LOCK:
+        job = AI_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="AI job not found.")
+        return dict(job)
 
 
 # ---------- Response models ----------

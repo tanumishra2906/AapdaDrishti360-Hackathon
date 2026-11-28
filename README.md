@@ -190,33 +190,39 @@ It reuses the existing computer-vision detection pipeline.
 RGB / Thermal Drone Footage
             │
             ▼
-          YOLOv8
+   Selected YOLO model set
             │
-      Person Detection
+   Person + hazard detection
             │
             ▼
          ByteTrack
             │
-      Survivor Tracking
+   Track and group detections
             │
             ▼
-    Duplicate Prevention
+ Annotated browser-playable MP4
             │
             ▼
-      Priority Assessment
+ Structured detected-case JSON
             │
             ▼
      Human Verification
             │
             ▼
-       Rescue Dispatch
+ Create Dispatch Mission
 ```
 
-Every rescue case includes an explicit association note:
+The Live Drone console analyzes recorded uploads in a serialized FastAPI background queue. Supported model selections are:
 
-> **"Nearest-village proximity match, NOT a claim of red-zone linkage."**
+- Daylight RGB Person (`yolov8n.pt`)
+- Flood + Person (`flood.pt`)
+- Fire/Smoke + Person (Hugging Face fire/smoke model)
+- Thermal Person (Hugging Face thermal model)
+- Debris/Partial Survivor (`debris.pt`)
 
-This prevents survivor detections from being incorrectly presented as outputs of the red-zone or relocation models.
+The API writes results under `backend/ai_outputs`, returns the selected model name, estimated cases, processing duration, and coordinate source, and removes the raw upload after processing. Uploaded results are labeled **AI Processed Upload** in the case registry; bundled examples are labeled **Demo Dataset**. Estimated detections never confirm a potential survivor. An officer must enter their name or ID and explicitly verify a selected case before a mission can be created; dismissal requires a reason, and second-review cases remain ineligible for dispatch. Simulated coordinates and the preset demonstration are labeled as such.
+
+The region rescue-case endpoints continue to include their nearest-village association notes. Uploaded AI cases are not automatically associated with a village or the relocation/red-zone outputs.
 
 ---
 
@@ -225,7 +231,7 @@ This prevents survivor detections from being incorrectly presented as outputs of
 | Model | Purpose |
 |---|---|
 | YOLOv8 | Person / object detection |
-| ByteTrack | Multi-frame survivor tracking |
+| ByteTrack | Multi-frame person tracking |
 | Thermal detection models | Detection support in thermal footage |
 | Fire / smoke models | Disaster-scene analysis |
 
@@ -326,10 +332,12 @@ Additional hazards and regions are deployment extensions rather than separate ar
 ### AI / Computer Vision
 
 - YOLOv8
+- Ultralytics
 - ByteTrack
 - Hugging Face Model Hub
 - Thermal detection models
 - Fire / smoke detection models
+- OpenCV headless and packaged FFmpeg (H.264 output)
 
 ### Backend
 
@@ -508,35 +516,39 @@ Vite will display the local development URL in the terminal.
 
 Navigate to the backend:
 
-```bash
+```powershell
 cd backend
 ```
 
-Create a Python virtual environment:
+If the backend virtual environment does not exist yet, create it:
 
-```bash
-python -m venv venv
-```
-
-Activate it on Windows:
-
-```bash
-venv\Scripts\activate
+```powershell
+python -m venv .venv
 ```
 
 Install dependencies:
 
-```bash
-pip install -r requirements.txt
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 Run FastAPI:
 
-```bash
-uvicorn main:app --reload
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 API documentation will be available through FastAPI's Swagger interface once the backend is running.
+
+In a second PowerShell window, configure the local API and run the frontend:
+
+```powershell
+cd frontend
+$env:VITE_API_URL = "http://127.0.0.1:8000"
+npm run dev -- --host 127.0.0.1
+```
+
+Open **Recorded Footage Review → Analyze Uploaded Footage**, choose a disaster model, and upload an MP4, MOV, or AVI file up to 100 MB. Provide both drone latitude and longitude to anchor estimates to supplied telemetry; otherwise, the displayed coordinates are explicitly simulated. The separate **Simulated Demo** mode uses sample telemetry and cannot create an operational mission.
 
 ---
 
