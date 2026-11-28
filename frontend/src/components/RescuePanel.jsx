@@ -95,6 +95,10 @@ export default function RescuePanel({ region }) {
     officer: "Field Officer",
   }, event);
 
+  const handleReviewsChanged = (updatedReviews) => {
+    setReviewedCasesByRegion((previous) => ({ ...previous, [region]: updatedReviews }));
+  };
+
   const handleCasesProcessed = (processedCases) => {
     const uploadedOnly = [
       ...readStoredCases(`aapda_uploaded_cases_${region}`).filter((item) => !processedCases.some((newCase) => newCase.case_id === item.case_id)),
@@ -174,7 +178,7 @@ export default function RescuePanel({ region }) {
             background: subView === "drone" ? "#0F172A" : "transparent",
             color: subView === "drone" ? "#FFFFFF" : "var(--text-headline)",
             fontWeight: subView === "drone" ? 700 : 500,
-            fontSize: "0.82rem",
+            fontSize: "0.9rem",
             cursor: "pointer",
             transition: "all 0.15s ease",
             display: "flex",
@@ -182,7 +186,7 @@ export default function RescuePanel({ region }) {
             gap: "6px",
           }}
         >
-          🎥 Live Drone AI & Dispatch
+          🎥 Recorded Footage Review
         </button>
         <button
           onClick={() => setSubView("registry")}
@@ -193,7 +197,7 @@ export default function RescuePanel({ region }) {
             background: subView === "registry" ? "#0F172A" : "transparent",
             color: subView === "registry" ? "#FFFFFF" : "var(--text-headline)",
             fontWeight: subView === "registry" ? 700 : 500,
-            fontSize: "0.82rem",
+            fontSize: "0.9rem",
             cursor: "pointer",
             transition: "all 0.15s ease",
             display: "flex",
@@ -207,7 +211,7 @@ export default function RescuePanel({ region }) {
 
       {/* SUB-VIEW 1: RECORDED FOOTAGE AI ANALYSIS */}
       {subView === "drone" && (
-        <LiveDroneConsole region={region} onCasesProcessed={handleCasesProcessed} />
+        <LiveDroneConsole region={region} onCasesProcessed={handleCasesProcessed} onReviewsChanged={handleReviewsChanged} />
       )}
 
       {/* SUB-VIEW 2: DETECTED CASE REGISTRY */}

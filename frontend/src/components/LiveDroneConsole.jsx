@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 
 const DISASTER_MODES = [
@@ -95,11 +95,22 @@ function writeLocal(key, value) {
 }
 
 function formatCoordinates(lat, lon) {
-  if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return "Not available";
+  if (lat == null || lon == null || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return "Not available";
   return `${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
 }
 
-export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatched, onCasesProcessed }) {
+function shortCaseId(caseId) {
+  if (typeof caseId !== "string" || !caseId) return "AI Candidate";
+  return caseId.length > 18 ? `…${caseId.slice(-12)}` : caseId;
+}
+
+function formatConfidence(confidence) {
+  if (confidence == null || !Number.isFinite(Number(confidence))) return "Not available";
+  const value = Number(confidence);
+  return `${Math.round(value > 1 ? value : value * 100)}%`;
+}
+
+export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatched, onCasesProcessed, onReviewsChanged }) {
   const initialFeedList = DEMO_FEEDS[region] || DEMO_FEEDS.uttarakhand;
   const [consoleMode, setConsoleMode] = useState("upload");
   const [disasterType, setDisasterType] = useState("flood");
@@ -119,6 +130,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
   const [storageError, setStorageError] = useState("");
   const [reviews, setReviews] = useState(() => readLocal(`aapda_reviews_${region}`, {}));
   const [missions, setMissions] = useState(() => readLocal(`aapda_missions_${region}`, []));
+  const [expandedMissionId, setExpandedMissionId] = useState("");
   const [demoFeedId, setDemoFeedId] = useState(initialFeedList[0].id);
   const [demoTargetId, setDemoTargetId] = useState(initialFeedList[0].targets[0]?.id || "");
   const fileInputRef = useRef(null);
@@ -249,6 +261,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
       return false;
     }
     setReviews(updated);
+    onReviewsChanged?.(updated);
     setStorageError("");
     return true;
   };
@@ -306,7 +319,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
       authorizing_officer: officerName,
       creation_time: new Date().toISOString(),
       estimated_eta_minutes: unit.etaMin,
-      status: "Authorized",
+      status: "Mission Created",
       region,
     };
     const updatedMissions = [mission, ...missions];
@@ -316,37 +329,28 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
     }
     setMissions(updatedMissions);
     setStorageError("");
-    setMissionAlert(`${mission.mission_id} created for ${selectedCase.case_id}.`);
+    setMissionAlert(`Mission Created · ${mission.mission_id} for ${selectedCase.case_id}.`);
     onCaseDispatchedRef.current?.(mission);
   };
 
   const stage = job?.stage || job?.status || "Ready";
   const processingBusy = job && ["uploading", "queued", "processing"].includes(job.status);
+  const processingStatus = job?.status === "uploading" ? "Uploading"
+    : job?.status === "queued" ? "Queued"
+      : job?.status === "processing" ? stage
+        : job?.status === "completed" ? "Completed"
+          : job?.status === "failed" ? "Failed" : "Ready";
   const caseLocation = selectedCase
     ? formatCoordinates(selectedCase.estimated_lat, selectedCase.estimated_lon)
     : "Not available";
   const selectedModeLabel = DISASTER_MODES.find((mode) => mode.value === (job?.disaster_type || disasterType))?.label;
-  const peopleCount = survivorCases.reduce((count, item) => count + (item.people_count || 0), 0);
+  const evidenceTimestamp = selectedCase?.evidence_timestamp
+    || selectedCase?.timestamp
+    || selectedCase?.captured_at
+    || selectedCase?.frame_timestamp;
 
   return (
-    <div style={{ maxWidth: 1440, margin: "0 auto", width: "100%", paddingBottom: 24 }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12, marginBottom: 12 }}>
-        <div>
-          <div className="eyebrow" style={{ color: "var(--red-zone)", marginBottom: 4 }}>
-            Recorded Footage · Prototype for Disaster-Response Agencies
-          </div>
-          <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.55rem", margin: 0, color: "var(--text-headline)" }}>
-            Live Drone AI &amp; Dispatch
-          </h2>
-          <p style={{ color: "var(--text-secondary)", margin: "5px 0 0", maxWidth: 900, fontSize: "0.82rem" }}>
-            Review detections from uploaded footage. Dispatch remains gated until an officer verifies a case.
-          </p>
-        </div>
-        <span style={{ fontSize: "0.72rem", fontWeight: 700, color: "#B91C1C", background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 16, padding: "5px 10px" }}>
-          AI detections require human verification.
-        </span>
-      </header>
-
+    <div className="ai-review-console">
       <nav style={{ ...PANEL_STYLE, display: "flex", gap: 8, padding: 6, width: "fit-content", marginBottom: 10 }}>
         {[
           ["upload", "Analyze Uploaded Footage"],
@@ -364,6 +368,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
               padding: "9px 14px",
               cursor: "pointer",
               fontWeight: 700,
+              fontSize: "0.9rem",
               color: consoleMode === value ? "#FFFFFF" : "var(--text-headline)",
               background: consoleMode === value ? "#0F172A" : "transparent",
             }}
@@ -375,25 +380,29 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
 
       {consoleMode === "upload" ? (
         <>
-          <form onSubmit={handleUpload} style={{ ...PANEL_STYLE, padding: 10, marginBottom: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <label style={{ ...fieldLabel, minWidth: 205 }}>
-                Disaster model
+          <form onSubmit={handleUpload} className="ai-upload-toolbar">
+            <div className="ai-toolbar-fields">
+              <label style={{ ...fieldLabel, minWidth: 190 }}>
+                Analysis mode
                 <select value={disasterType} onChange={(event) => setDisasterType(event.target.value)} style={fieldInput} disabled={Boolean(processingBusy)}>
                   {DISASTER_MODES.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
                 </select>
               </label>
-              <label style={{ ...fieldLabel, flex: "1 1 270px" }}>
-                Raw video · MP4, MOV or AVI · max 100 MB
+              <label className="ai-video-file-field" style={fieldLabel}>
+                Recorded video · MP4, MOV or AVI · max 100 MB
                 <input ref={fileInputRef} type="file" accept=".mp4,.mov,.avi,video/mp4,video/quicktime,video/x-msvideo" required onChange={(event) => setSelectedFileName(event.target.files?.[0]?.name || "")} style={fieldInput} disabled={Boolean(processingBusy)} />
               </label>
-              <button type="submit" disabled={Boolean(processingBusy)} style={primaryButton(processingBusy)}>
-                {processingBusy ? "Processing…" : "Upload & Analyze"}
+              <button type="submit" disabled={Boolean(processingBusy)} style={{ ...primaryButton(processingBusy), minHeight: 40 }}>
+                {processingBusy ? "Analyzing…" : "Analyze Footage"}
               </button>
+              <div className={`ai-job-status${job?.status === "failed" ? " is-error" : ""}`} role={job?.status === "failed" ? "alert" : "status"}>
+                <span className="ai-status-dot" />
+                <span>{processingStatus}</span>
+              </div>
             </div>
-            <details style={{ marginTop: 7, fontSize: "0.72rem", color: "var(--text-secondary)" }}>
-              <summary style={{ cursor: "pointer", width: "fit-content" }}>Optional drone telemetry</summary>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8, marginTop: 8 }}>
+            <details className="ai-telemetry-details">
+              <summary>Optional Drone Telemetry</summary>
+              <div className="ai-telemetry-fields">
                 <label style={fieldLabel}>Latitude
                   <input type="number" step="any" min="-90" max="90" value={baseLat} onChange={(event) => setBaseLat(event.target.value)} placeholder="e.g. 19.8139" style={fieldInput} disabled={Boolean(processingBusy)} />
                 </label>
@@ -408,30 +417,24 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                 </label>
               </div>
             </details>
-            {(uploadError || job?.error || storageError) && <p role="alert" style={errorText}>{uploadError || job?.error || storageError}</p>}
+            {(uploadError || job?.error || storageError) && <p role="alert" className="ai-toolbar-error">{uploadError || job?.error || storageError}</p>}
           </form>
-
-          {job?.status === "failed" && (
-            <div role="alert" style={{ ...PANEL_STYLE, color: "#B91C1C", marginBottom: 12 }}>
-              AI processing failed. The backend remains available. {uploadError || job.error}
-            </div>
-          )}
 
           <style>{`@keyframes tacticalAiSpin { to { transform: rotate(360deg); } }`}</style>
           {consoleMode === "upload" && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: 16, alignItems: "start" }}>
-              <section style={{ background: "#0F172A", borderRadius: "var(--radius-lg)", overflow: "hidden", border: "1px solid #1E293B", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-md)", minWidth: 0 }}>
+            <div className="ai-review-workspace">
+              <section className="ai-video-panel">
                 <div style={{ background: "rgba(15,23,42,.94)", padding: "8px 14px", borderBottom: "1px solid rgba(255,255,255,.1)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", color: "#94A3B8", fontSize: "0.7rem", fontFamily: "var(--font-mono)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                     <strong style={{ color: "#38BDF8" }}>RECORDED FOOTAGE</strong>
-                    <span>MODEL: <strong style={{ color: "#E2E8F0" }}>{job?.model_display_name || selectedModeLabel}</strong></span>
+                    <span>MODE: <strong style={{ color: "#E2E8F0" }}>{selectedModeLabel}</strong></span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     {processingBusy && <span aria-label="AI processing" style={{ width: 13, height: 13, border: "2px solid #334155", borderTopColor: "#38BDF8", borderRadius: "50%", display: "inline-block", animation: "tacticalAiSpin .8s linear infinite" }} />}
-                    <span>STAGE: <strong style={{ color: processingBusy ? "#7DD3FC" : "#E2E8F0" }}>{job ? stage : "READY"}</strong></span>
+                    <span>STAGE: <strong style={{ color: processingBusy ? "#7DD3FC" : "#E2E8F0" }}>{processingStatus.toUpperCase()}</strong></span>
                   </div>
                 </div>
-                <div style={{ position: "relative", height: 440, minHeight: 340, background: "#020617", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }} aria-live="polite">
+                <div className="ai-video-display" aria-live="polite">
                   {job?.status === "completed" && job.processed_video_url ? (
                     <video
                       key={job.processed_video_url}
@@ -442,121 +445,107 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                       style={{ width: "100%", height: "100%", objectFit: "contain", background: "#020617" }}
                     />
                   ) : (
-                    <>
+                    <div className="ai-video-empty">
                       <div style={{ position: "absolute", inset: 0, opacity: 0.65, backgroundImage: "linear-gradient(rgba(56,189,248,.09) 1px, transparent 1px), linear-gradient(90deg, rgba(56,189,248,.09) 1px, transparent 1px)", backgroundSize: "42px 42px" }} />
                       <div style={{ position: "absolute", top: "50%", left: "50%", width: 58, height: 58, transform: "translate(-50%, -50%)", border: "1px dashed rgba(56,189,248,.4)", borderRadius: "50%" }} />
-                      <div style={{ zIndex: 1, maxWidth: "90%", color: job?.status === "failed" ? "#FCA5A5" : "#94A3B8", textAlign: "center", fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>
+                      <div className="ai-video-empty-copy" style={{ color: job?.status === "failed" ? "#FCA5A5" : "#94A3B8" }}>
                         {processingBusy ? (
                           <>
                             <span style={{ display: "block", width: 30, height: 30, border: "3px solid #334155", borderTopColor: "#38BDF8", borderRadius: "50%", margin: "0 auto 12px", animation: "tacticalAiSpin .8s linear infinite" }} />
-                            {stage} · {selectedFileName || "Uploading video"}
+                            {processingStatus} · {selectedFileName || "Uploading video"}
                           </>
                         ) : job?.status === "failed" ? (
                           uploadError || job.error || "Video processing failed."
                         ) : (
-                          <>RECORDED VIDEO MONITOR<br /><span style={{ fontSize: "0.68rem" }}>Select a video above to begin analysis.</span></>
+                          <>RECORDED VIDEO MONITOR<br /><span>Select and analyze a video to review its detections.</span></>
                         )}
                       </div>
-                    </>
+                    </div>
                   )}
-                  <div style={{ position: "absolute", left: 12, right: 12, bottom: 12, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "6px 9px", borderRadius: 4, background: "rgba(15,23,42,.9)", color: "#E2E8F0", fontSize: "0.67rem", fontFamily: "var(--font-mono)" }}>
-                    <span>{selectedFileName || "No video selected"} · {job?.model_display_name || selectedModeLabel}</span>
-                    <span>{job?.job_id ? `JOB ID: ${job.job_id}` : stage}</span>
-                  </div>
                 </div>
-                <div style={{ padding: "8px 14px", background: "#0F172A", borderTop: "1px solid rgba(255,255,255,.1)", display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", color: "#94A3B8", fontSize: "0.68rem", fontFamily: "var(--font-mono)" }}>
-                  <span>{job?.status === "completed" ? (job.coordinate_source === "uploaded_drone_telemetry" ? "UPLOADED DRONE TELEMETRY" : "SIMULATED COORDINATES · SAMPLE ESTIMATE") : "BACKGROUND AI PROCESSING · ONE JOB AT A TIME"}</span>
-                  <span>{job?.status === "completed" ? `${peopleCount} potential-survivor people · ${job.processing_time_seconds}s` : "AI detections require human verification."}</span>
+                <div className="ai-video-footer">
+                  <span title={selectedFileName}>{selectedFileName || "No video selected"}</span>
+                  <span>{job?.status === "completed" ? `${uploadCases.length} ${uploadCases.length === 1 ? "case" : "cases"}${job.processing_time_seconds != null && Number.isFinite(Number(job.processing_time_seconds)) ? ` · ${job.processing_time_seconds}s` : ""}` : `${uploadCases.length} cases`}</span>
+                  <span>AI detections require human verification.</span>
                 </div>
               </section>
 
-              <section style={{ ...PANEL_STYLE, minWidth: 0 }}>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>ACTIVE TARGET INSPECTION</div>
-                <h3 style={{ margin: "2px 0 4px", color: "var(--text-headline)" }}>Detected cases ({survivorCases.length})</h3>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-secondary)", marginBottom: 10 }}>
-                  Potential survivor cases · {responderCount} rescue personnel excluded
+              <section className="ai-case-panel">
+                <div className="ai-case-panel-heading">
+                  <div className="eyebrow">ACTIVE CASE INSPECTION</div>
+                  <h3>Detections in this video ({uploadCases.length})</h3>
+                  <div className="ai-case-panel-subtitle">{survivorCases.length} potential survivor cases · {responderCount} marked as rescue personnel</div>
                 </div>
+                <div className="ai-case-panel-scroll">
                 {uploadCases.length === 0 ? (
-                  <div style={{ padding: 18, background: "#F8FAFC", borderRadius: 8, color: "var(--text-secondary)", textAlign: "center" }}>
-                    {processingBusy ? `${stage} · waiting for actual detections…` : job?.status === "completed" ? "No targets detected." : "Select a video above to begin analysis."}
+                  <div className="ai-case-empty">
+                    {processingBusy ? `${processingStatus} · cases will appear when analysis completes.` : job?.status === "completed" ? "No targets detected." : "Select and analyze a video to review its detections."}
                   </div>
                 ) : (
                   <>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 120, overflowY: "auto" }}>
+                    <div className="ai-case-list" aria-label="Detected cases">
                       {uploadCases.map((item) => (
                         <button
                           key={item.case_id}
                           type="button"
                           onClick={() => { setSelectedCaseId(item.case_id); setDismissReason(""); }}
                           aria-pressed={selectedCase?.case_id === item.case_id}
-                          style={{
-                            textAlign: "left",
-                            border: selectedCase?.case_id === item.case_id ? "1.5px solid #0284C7" : "1px solid var(--border)",
-                            borderRadius: 4,
-                            padding: "6px 8px",
-                            background: reviews[item.case_id]?.status === "responder" ? "#EEF2FF" : "#FFFFFF",
-                            cursor: "pointer",
-                            fontSize: "0.7rem",
-                          }}
+                          className={`ai-case-list-item${selectedCase?.case_id === item.case_id ? " is-selected" : ""}${reviews[item.case_id]?.status === "responder" ? " is-responder" : ""}`}
                         >
-                          <strong style={{ color: "var(--text-headline)" }}>{item.case_id}</strong>
-                          <span style={{ marginLeft: 8, color: reviews[item.case_id]?.status === "responder" ? "#4338CA" : item.priority_label === "CRITICAL" ? "#B91C1C" : "#92400E", fontWeight: 700, fontSize: "0.68rem" }}>
-                            {reviews[item.case_id]?.status === "responder" ? "RESCUE PERSONNEL · EXCLUDED" : `${item.priority_label} · ${item.priority_score}/100`}
-                          </span>
+                          <span><strong>{shortCaseId(item.case_id)}</strong><small>Potential Survivor · AI Candidate</small></span>
+                          <span className="ai-case-list-priority">{reviews[item.case_id]?.status === "responder" ? "Rescue Personnel" : item.priority_label || "Pending"}</span>
                         </button>
                       ))}
                     </div>
                     {selectedCase && (
-                      <div style={{ marginTop: 9, borderTop: "1px solid var(--border)", paddingTop: 9 }}>
-                        <h4 style={{ margin: "0 0 8px", color: "var(--text-headline)", fontSize: "0.88rem" }}>
-                          {selectedCase.case_id} · {isResponder ? "Rescue Personnel" : `${selectedCase.people_count} ${selectedCase.people_count === 1 ? "person" : "people"}`}
-                        </h4>
-                        <div style={detailGrid}>
-                          <Detail label="Priority" value={`${selectedCase.priority_label} · ${selectedCase.priority_score}/100`} />
-                          <Detail label="Model" value={job?.model_display_name || selectedCase.model_display_name} />
-                          <Detail label="Confidence" value={selectedCase.confidence != null && Number.isFinite(Number(selectedCase.confidence)) ? `${Math.round(Number(selectedCase.confidence) * 100)}%` : "Not available"} />
-                          <Detail label="Stillness" value={selectedCase.is_still ? `${selectedCase.stillness_seconds || 0}s` : "Not flagged"} />
-                          <Detail label="Estimated Target Location" value={caseLocation} />
-                          <Detail label="Error radius" value={`±${selectedCase.error_radius_m ?? "—"} m`} />
-                          <Detail label="Coordinate source" value={selectedCase.coordinate_source || job.coordinate_source} />
-                          <Detail label="Hazard flags" value={(selectedCase.hazard_flags || []).join(", ") || "None"} />
-                          <Detail label="Disaster type" value={selectedCase.disaster_type} />
+                      <div className="ai-selected-case">
+                        <div className="ai-selected-case-title">
+                          <h4>{selectedCase.case_type || "Potential Survivor"}</h4>
+                          <span className={`ai-review-badge ${isVerified ? "is-verified" : isDismissed ? "is-dismissed" : isResponder ? "is-responder" : isSecondReview ? "is-second-review" : ""}`}>
+                            {isResponder ? "Rescue Personnel" : isVerified ? "Verified" : isDismissed ? "Dismissed" : isSecondReview ? "Second Review" : "Pending Officer Review"}
+                          </span>
                         </div>
-                        <div style={{ marginTop: 8, color: "var(--text-secondary)", fontSize: "0.7rem" }}>
-                          AI detections require human verification.
+                        <p className="ai-selected-case-id">{shortCaseId(selectedCase.case_id)} · AI Candidate</p>
+                        <div className="ai-case-details-grid">
+                          <Detail label="People count" value={selectedCase.people_count ?? "Not available"} />
+                          <Detail label="Case type / disaster" value={selectedCase.case_type || selectedCase.disaster_type || "Not available"} />
+                          <Detail label="Confidence" value={formatConfidence(selectedCase.confidence)} />
+                          <Detail label="Priority" value={`${selectedCase.priority_label || "Not available"}${selectedCase.priority_score != null ? ` · ${selectedCase.priority_score}/100` : ""}`} />
+                          <Detail label="Evidence timestamp" value={evidenceTimestamp || "Not available"} />
+                          <Detail label="Estimated coordinates" value={caseLocation} />
+                          <Detail label="Coordinate source" value={selectedCase.coordinate_source || job?.coordinate_source || "Not available"} />
                         </div>
-
-                        <div style={{ marginTop: 9, borderTop: "1px solid var(--border)", paddingTop: 9 }}>
-                          <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", marginBottom: 6 }}>Authorizing operator: <strong style={{ color: "var(--text-headline)" }}>{officerName}</strong></div>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                            <button type="button" onClick={handleVerify} disabled={isVerified || isResponder} style={reviewButton("#059669", isVerified || isResponder)}>Verify &amp; Approve</button>
+                        <div className="ai-review-actions">
+                          <div className="ai-button-row">
+                            <button type="button" onClick={handleVerify} disabled={isVerified || isResponder} style={reviewButton("#059669", isVerified || isResponder)}>Verify and Approve</button>
                             <button type="button" onClick={handleSecondReview} disabled={isResponder} style={reviewButton("#B45309", isResponder)}>Mark for Second Review</button>
                             <button type="button" onClick={handleMarkResponder} disabled={isResponder} style={reviewButton("#4F46E5", isResponder)}>{isResponder ? "Marked as Rescue Personnel" : "Mark as Rescue Personnel"}</button>
                           </div>
-                          <div style={{ display: "flex", gap: 6, marginTop: 7 }}>
+                          <div className="ai-dismiss-row">
                             <input
                               value={dismissReason}
                               onChange={(event) => setDismissReason(event.target.value)}
                               placeholder="Dismissal reason (required)"
                               aria-label="Dismissal reason"
-                              style={{ ...fieldInput, flex: 1 }}
+                              style={fieldInput}
                             />
                             <button type="button" disabled={!dismissReason.trim() || isResponder} onClick={handleDismiss} style={reviewButton("#64748B", !dismissReason.trim() || isResponder)}>
                               Dismiss
                             </button>
                           </div>
-                          <div role="status" style={{ marginTop: 7, fontSize: "0.7rem", color: isVerified ? "#047857" : isDismissed ? "#B91C1C" : isResponder ? "#4338CA" : "#92400E" }}>
-                            {isResponder ? "Marked as rescue personnel; excluded from case counts and dispatch is disabled." : isVerified ? `Verified by ${selectedReview.officer}` : isDismissed ? `Dismissed: ${selectedReview.dismissal_reason}` : isSecondReview ? "Flagged for second review. Dispatch remains disabled." : "Pending officer verification."}
+                          <div role="status" className="ai-review-status">
+                            {isResponder ? "Rescue personnel are excluded from survivor counts and dispatch." : isVerified ? `Verified by ${selectedReview.officer}` : isDismissed ? `Dismissed: ${selectedReview.dismissal_reason}` : isSecondReview ? "Flagged for second review. Dispatch remains disabled." : "AI Candidate · Pending Officer Review"}
                           </div>
                         </div>
 
-                        <div style={{ marginTop: 9, borderTop: "1px solid var(--border)", paddingTop: 9 }}>
-                          <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", marginBottom: 6, fontWeight: 700 }}>SELECT RESCUE UNIT</div>
-                          <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 108, overflowY: "auto", marginBottom: 8 }}>
+                        {!isResponder && (
+                          <div className="ai-dispatch-section">
+                          <div className="ai-dispatch-heading">SELECT RESCUE UNIT</div>
+                          <div className="ai-rescue-unit-list">
                             {RESCUE_UNITS.map((unit) => (
-                              <label key={unit.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "4px 7px", borderRadius: 4, border: selectedUnitId === unit.id ? "1.5px solid #0284C7" : "1px solid var(--border)", background: selectedUnitId === unit.id ? "var(--bg-tertiary)" : "#FFFFFF", cursor: "pointer", fontSize: "0.68rem" }}>
+                              <label key={unit.id} className={`ai-rescue-unit${selectedUnitId === unit.id ? " is-selected" : ""}`}>
                                 <span style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="radio" name={`rescue-unit-${region}`} checked={selectedUnitId === unit.id} onChange={() => setSelectedUnitId(unit.id)} />{unit.name}</span>
-                                <strong style={{ color: "var(--accent-blue)", whiteSpace: "nowrap" }}>ETA {unit.etaMin}m</strong>
+                                <strong>ETA {unit.etaMin}m</strong>
                               </label>
                             ))}
                           </div>
@@ -569,12 +558,22 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                           >
                             Create Dispatch Mission
                           </button>
-                          {storageError && <div role="alert" style={errorText}>{storageError}</div>}
-                        </div>
+                          </div>
+                        )}
+                        <details className="ai-technical-details">
+                          <summary>Technical details</summary>
+                          <div>Full case ID: {selectedCase.case_id}</div>
+                          <div>Job ID: {selectedCase.job_id || job?.job_id || "Not available"}</div>
+                          <div>Model: {job?.model_display_name || selectedCase.model_display_name || "Not available"}</div>
+                          {selectedCase.error_radius_m != null && <div>Location error radius: ±{selectedCase.error_radius_m} m</div>}
+                          {!!selectedCase.hazard_flags?.length && <div>Hazard flags: {selectedCase.hazard_flags.join(", ")}</div>}
+                        </details>
+                        {storageError && <div role="alert" style={errorText}>{storageError}</div>}
                       </div>
                     )}
                   </>
                 )}
+                </div>
               </section>
             </div>
           )}
@@ -643,38 +642,52 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
         </div>
       )}
 
-      <section style={{ ...PANEL_STYLE, marginTop: 16, padding: 18 }}>
+      <section className="ai-mission-registry">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
           <div>
             <div className="eyebrow" style={{ color: "var(--safe)" }}>Local Field Operations · {region}</div>
-            <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.1rem", margin: 0, color: "var(--text-headline)" }}>
+            <h3>
               Local Mission Registry ({missions.length})
             </h3>
           </div>
-          <span style={{ fontSize: "0.72rem", color: "var(--text-secondary)" }}>Persisted in this browser · Region-specific records</span>
+          <span>Persisted in this browser · Region-specific records</span>
         </div>
         {missionAlert && <div role="status" style={{ color: "#047857", background: "#ECFDF5", border: "1px solid #A7F3D0", borderRadius: 6, padding: "8px 10px", marginBottom: 10, fontSize: "0.78rem" }}>{missionAlert}</div>}
         {missions.length === 0 ? (
           <div style={{ color: "var(--text-secondary)", fontSize: "0.8rem" }}>No dispatch missions recorded for this region.</div>
         ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.75rem", textAlign: "left" }}>
-              <thead><tr style={{ background: "var(--bg-secondary)", borderBottom: "1px solid var(--border)" }}>
-                {["Mission ID", "Job / Case", "Estimated coordinates", "Coordinate source", "Rescue unit", "Officer", "Created", "ETA", "Status"].map((label) => <th key={label} style={{ padding: "8px 10px" }}>{label}</th>)}
+          <div className="ai-mission-table-wrap">
+            <table className="ai-mission-table">
+              <thead><tr>
+                {["Mission", "Case", "Rescue unit", "ETA", "Status", "Created", "Details"].map((label) => <th key={label}>{label}</th>)}
               </tr></thead>
               <tbody>
                 {missions.map((mission) => (
-                  <tr key={mission.mission_id} style={{ borderTop: "1px solid var(--border)" }}>
-                    <td style={{ padding: "8px 10px" }} className="mono"><strong style={{ color: "#0284C7" }}>{mission.mission_id}</strong></td>
-                    <td style={{ padding: "8px 10px" }}>{mission.job_id} / {mission.case_id}</td>
-                    <td style={{ padding: "8px 10px" }} className="mono">{formatCoordinates(mission.estimated_lat, mission.estimated_lon)}</td>
-                    <td style={{ padding: "8px 10px" }}>{mission.coordinate_source}</td>
-                    <td style={{ padding: "8px 10px", fontWeight: 600 }}>{mission.selected_rescue_unit}</td>
-                    <td style={{ padding: "8px 10px", color: "var(--text-secondary)" }}>{mission.authorizing_officer}</td>
-                    <td style={{ padding: "8px 10px" }}>{new Date(mission.creation_time).toLocaleString()}</td>
-                    <td style={{ padding: "8px 10px" }}><span style={{ color: "#15803D", background: "#DCFCE7", padding: "2px 6px", borderRadius: 10, fontWeight: 700 }}>{mission.estimated_eta_minutes}m</span></td>
-                    <td style={{ padding: "8px 10px" }}>{mission.status}</td>
-                  </tr>
+                  <Fragment key={mission.mission_id}>
+                    <tr>
+                      <td className="mono"><strong>{shortCaseId(mission.mission_id)}</strong></td>
+                      <td>{shortCaseId(mission.case_id)}</td>
+                      <td>{mission.selected_rescue_unit}</td>
+                      <td><span className="ai-mission-eta">{mission.estimated_eta_minutes}m</span></td>
+                      <td>{mission.status || "Mission Created"}</td>
+                      <td>{mission.creation_time ? new Date(mission.creation_time).toLocaleString() : "Not available"}</td>
+                      <td>
+                        <button type="button" className="ai-mission-details-button" aria-expanded={expandedMissionId === mission.mission_id} onClick={() => setExpandedMissionId((current) => current === mission.mission_id ? "" : mission.mission_id)}>
+                          {expandedMissionId === mission.mission_id ? "Hide" : "View Details"}
+                        </button>
+                      </td>
+                    </tr>
+                    {expandedMissionId === mission.mission_id && (
+                      <tr className="ai-mission-details-row">
+                        <td colSpan={7}>
+                          <div><strong>Full job ID:</strong> {mission.job_id || "Not available"}</div>
+                          <div><strong>Estimated coordinates:</strong> {formatCoordinates(mission.estimated_lat, mission.estimated_lon)}</div>
+                          <div><strong>Coordinate source:</strong> {mission.coordinate_source || "Not available"}</div>
+                          <div><strong>Authorizing officer:</strong> {mission.authorizing_officer || "Not available"}</div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -702,7 +715,7 @@ const fieldInput = {
   padding: "8px 9px",
   color: "var(--text-headline)",
   background: "#FFFFFF",
-  fontSize: "0.78rem",
+  fontSize: "0.9rem",
 };
 
 const detailGrid = {
@@ -733,7 +746,7 @@ function reviewButton(color, disabled = false) {
     border: 0,
     borderRadius: "var(--radius-sm)",
     padding: "7px 10px",
-    fontSize: "0.72rem",
+    fontSize: "0.9rem",
     fontWeight: 700,
     cursor: disabled ? "not-allowed" : "pointer",
   };

@@ -458,10 +458,10 @@ export default function App() {
                 Post-Disaster AI Search & Rescue
               </div>
               <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.6rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
-                Detection Review & Rescue Coordination
+                Drone Footage AI Review &amp; Rescue Coordination
               </h2>
               <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", margin: "4px 0 0" }}>
-                Review estimated detections from recorded footage, verify a selected case, and create a local dispatch mission only after officer approval.
+                Upload recorded drone footage, review AI detections and create a rescue mission after human verification.
               </p>
             </div>
             <ErrorBoundary>
