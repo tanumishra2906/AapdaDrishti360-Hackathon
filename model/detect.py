@@ -574,6 +574,32 @@ def save_case_log(case_log, output_path="rescue_cases.json", coordinate_source="
     print(f"\nSaved {len(serializable)} cases to {output_path}")
 
 
+def _format_video_timestamp(frame_number, fps):
+    if not fps or fps <= 0:
+        return f"Frame {frame_number}"
+    seconds = max(frame_number - 1, 0) / fps
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{int(hours):02d}:{int(minutes):02d}:{seconds:06.3f}"
+
+
+def _case_observation_metadata(track_ids, track_streak, first_seen_frames, last_seen_frames, fps):
+    frames_observed = min((track_streak[track_id] for track_id in track_ids), default=0)
+    first_frame = min((first_seen_frames[track_id] for track_id in track_ids), default=1)
+    last_frame = max((last_seen_frames[track_id] for track_id in track_ids), default=first_frame)
+    return {
+        "track_id": track_ids[0] if len(track_ids) == 1 else None,
+        "first_seen": _format_video_timestamp(first_frame, fps),
+        "last_seen": _format_video_timestamp(last_frame, fps),
+        "frames_observed": frames_observed,
+        "minimum_frames_required": STABLE_FRAMES_REQUIRED,
+        "qualification_summary": (
+            f"The existing ByteTrack stability rule requires {STABLE_FRAMES_REQUIRED} observed frames; "
+            "the valid-box and evidence-capture checks also passed."
+        ),
+    }
+
+
 def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4,
                    evidence_dir="evidence", blur_faces=False, disaster_type="accident",
                    headless=False, base_lat=None, base_lon=None, altitude_m=None,
@@ -619,7 +645,10 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
 
     track_streak = defaultdict(int)
     track_first_seen = {}
+    track_first_seen_frame = {}
+    track_last_seen_frame = {}
     track_group_map = {}
+    track_case_index = {}
     motion_history = defaultdict(lambda: deque(maxlen=MOTION_HISTORY_MAXLEN))
 
     cluster_buffers = defaultdict(lambda: deque(maxlen=FRAME_BUFFER_SIZE))
@@ -699,6 +728,8 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
                 track_streak[track_id] += 1
                 if track_id not in track_first_seen:
                     track_first_seen[track_id] = now
+                    track_first_seen_frame[track_id] = frame_count
+                track_last_seen_frame[track_id] = frame_count
 
                 exposure_risk = visible_body_exposure_score(x2 - x1, y2 - y1, height)
                 hazard_matches = person_near_hazard((x1, y1, x2, y2), hazard_regions, width, height)
@@ -741,7 +772,7 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
                 sharp = sharpness_score(frame[max(gy1,0):gy2, max(gx1,0):gx2])
                 cluster_buffers[cluster_ids].append({
                     "frame": frame.copy(), "gx1": gx1, "gy1": gy1, "gx2": gx2, "gy2": gy2,
-                    "sharpness": sharp, "people_snapshot": cluster
+                    "sharpness": sharp, "people_snapshot": cluster, "frame_count": frame_count,
                 })
 
             if not already_saved and min_streak >= STABLE_FRAMES_REQUIRED and cluster_buffers[cluster_ids]:
@@ -798,8 +829,20 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
 
                 case_index = len(case_log) + 1
                 case_id = f"{job_id}-CASE-{case_index:03d}" if job_id else f"CASE-{case_index:03d}"
+                observation = _case_observation_metadata(
+                    cluster_ids,
+                    track_streak,
+                    track_first_seen_frame,
+                    track_last_seen_frame,
+                    source_fps,
+                )
                 case_log.append({
                     "case_id": case_id,
+                    "case_type": "Potential Survivor",
+                    "status": "AI Candidate",
+                    "review_status": "Pending Officer Review",
+                    **observation,
+                    "evidence_timestamp": _format_video_timestamp(best["frame_count"], source_fps),
                     "people_count": len(best_cluster), "track_ids": cluster_ids,
                     "confidence": round(avg_confidence, 2), "exposure_risk": round(avg_exposure, 2),
                     "hazard_flags": list(set(hazard_labels_only)),
@@ -814,6 +857,9 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
                     "coordinate_source": coordinate_source,
                     "retention_note": "human_verification_required_before_dispatch",
                 })
+                case_position = len(case_log) - 1
+                for track_id in cluster_ids:
+                    track_case_index[track_id] = case_position
 
                 hazard_note = f" | HAZARD FLAG: {set(hazard_labels_only)}" if hazard_labels_only else ""
                 still_note = f" | STILL for {group_stillness_seconds:.0f}s" if group_is_still else ""
@@ -821,6 +867,22 @@ def run_detection(source, output_path="output_annotated.mp4", conf_threshold=0.4
                       f"PRIORITY: {priority_label} ({priority_score}) [{breakdown}] | "
                       f"location ({est_lat:.6f}, {est_lon:.6f}) ± {error_radius_m}m"
                       f"{hazard_note}{still_note} -> {filename}")
+            elif already_saved:
+                saved_indices = {
+                    track_case_index[track_id]
+                    for track_id in cluster_ids
+                    if track_id in track_case_index
+                }
+                for saved_index in saved_indices:
+                    saved_case = case_log[saved_index]
+                    saved_tracks = saved_case["track_ids"]
+                    saved_case.update(_case_observation_metadata(
+                        saved_tracks,
+                        track_streak,
+                        track_first_seen_frame,
+                        track_last_seen_frame,
+                        source_fps,
+                    ))
 
         cv2.putText(frame, f"Frame: {frame_count} | People: {len(people)} | Cases: {len(case_log)} | Type: {disaster_type}",
                     (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)

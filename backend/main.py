@@ -17,12 +17,14 @@ import os
 import importlib
 import logging
 import math
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import UploadFile, File, Form, status
@@ -112,7 +114,7 @@ def _convert_video_for_browser(source_path: Path, destination_path: Path):
 
 
 def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_dir: Path,
-                    base_lat, base_lon, altitude_m, camera_fov_degrees):
+                    source_filename: str, base_lat, base_lon, altitude_m, camera_fov_degrees):
     _update_ai_job(job_id, status="processing", stage="Running AI detection")
     try:
         import sys
@@ -144,6 +146,27 @@ def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_d
             detected_cases = json.load(cases_file)
         raw_video_path.unlink(missing_ok=True)
 
+        processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        processed_video_url = f"/ai/outputs/{job_id}/processed.mp4"
+        detected_cases = [
+            {
+                **case,
+                "job_id": job_id,
+                "source_filename": case.get("source_filename") or source_filename,
+                "model_display_name": result["model_display_name"],
+                "analysis_mode": disaster_type,
+                "processed_at": processed_at,
+                "processed_video_url": processed_video_url,
+                "candidate_status": case.get("candidate_status") or case.get("status") or "AI Candidate",
+                "status": case.get("status") or "AI Candidate",
+                "review_status": case.get("review_status") or "Pending Officer Review",
+                "case_type": case.get("case_type") or "Potential Survivor",
+            }
+            for case in detected_cases
+        ]
+        with cases_path.open("w", encoding="utf-8") as cases_file:
+            json.dump(detected_cases, cases_file, indent=2)
+
         coordinate_source = (
             "uploaded_drone_telemetry"
             if base_lat is not None and base_lon is not None
@@ -153,8 +176,10 @@ def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_d
             job_id,
             status="completed",
             stage="Completed",
+            source_filename=source_filename,
+            processed_at=processed_at,
             model_display_name=result["model_display_name"],
-            processed_video_url=f"/ai/outputs/{job_id}/processed.mp4",
+            processed_video_url=processed_video_url,
             detected_cases=detected_cases,
             processing_time_seconds=result["processing_time_seconds"],
             coordinate_source=coordinate_source,
@@ -198,6 +223,7 @@ async def create_ai_job(
     job_dir = AI_OUTPUT_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=False)
     raw_video_path = job_dir / f"upload{extension}"
+    source_filename = Path((video.filename or "recording").replace("\\", "/")).name
     total_bytes = 0
     try:
         with raw_video_path.open("wb") as upload_file:
@@ -221,6 +247,8 @@ async def create_ai_job(
         AI_JOBS[job_id] = {
             "job_id": job_id,
             "disaster_type": disaster_type,
+            "source_filename": source_filename,
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "status": "queued",
             "stage": "Queued",
         }
@@ -230,6 +258,7 @@ async def create_ai_job(
         disaster_type,
         raw_video_path,
         job_dir,
+        source_filename,
         base_lat,
         base_lon,
         altitude_m,
@@ -245,6 +274,57 @@ def get_ai_job(job_id: str):
         if job is None:
             raise HTTPException(status_code=404, detail="AI job not found.")
         return dict(job)
+
+
+def _safe_ai_job_directory(job_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=400, detail="Invalid AI job ID.")
+
+    output_root = AI_OUTPUT_DIR.resolve(strict=True)
+    job_dir = output_root / job_id
+    try:
+        resolved_job_dir = job_dir.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid AI job path.") from exc
+
+    if resolved_job_dir.parent != output_root or resolved_job_dir.name != job_id:
+        raise HTTPException(status_code=400, detail="AI job path is outside the configured output directory.")
+    if job_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="AI job directory cannot be a symbolic link.")
+    if job_dir.exists() and not job_dir.is_dir():
+        raise HTTPException(status_code=400, detail="AI job output is not a directory.")
+    return job_dir
+
+
+@app.delete("/ai/jobs/{job_id}")
+def delete_ai_job(job_id: str):
+    job_dir = _safe_ai_job_directory(job_id)
+    with AI_JOBS_LOCK:
+        job = AI_JOBS.get(job_id)
+        if job is not None and job.get("status") in {"queued", "processing"}:
+            raise HTTPException(status_code=409, detail="Cannot delete a queued or processing AI job.")
+        if job is None and not job_dir.exists():
+            raise HTTPException(status_code=404, detail="AI job and output directory were not found.")
+
+        output_directory_deleted = job_dir.exists()
+        files_deleted = 0
+        if output_directory_deleted:
+            files_deleted = sum(1 for path in job_dir.rglob("*") if path.is_file())
+            try:
+                shutil.rmtree(job_dir)
+            except OSError as exc:
+                LOGGER.exception("Could not delete AI output directory for job %s", job_id)
+                raise HTTPException(status_code=500, detail="Could not delete AI job output.") from exc
+
+        job_metadata_deleted = AI_JOBS.pop(job_id, None) is not None
+
+    return {
+        "job_id": job_id,
+        "status": "deleted",
+        "output_directory_deleted": output_directory_deleted,
+        "files_deleted": files_deleted,
+        "job_metadata_deleted": job_metadata_deleted,
+    }
 
 
 # ---------- Response models ----------
