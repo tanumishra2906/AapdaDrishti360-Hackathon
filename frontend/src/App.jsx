@@ -1,10 +1,12 @@
 // src/App.jsx
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { api } from "./api/client";
+import { NO_VERIFIED_HAZARD_LAYER_MESSAGE } from "./disasterTypes";
 import MapView from "./components/MapView";
 import RouteDrawer from "./components/RouteDrawer";
 import RescuePanel from "./components/RescuePanel";
 import DisasterPredictor from "./components/DisasterPredictor";
+import DisasterTypeSelector from "./components/DisasterTypeSelector";
 import ProvenanceBadge from "./components/ProvenanceBadge";
 import ErrorBoundary from "./components/ErrorBoundary";
 import "./theme.css";
@@ -31,6 +33,10 @@ export default function App() {
   const [villages, setVillages] = useState([]);
   const [sites, setSites] = useState([]);
   const [hazardZones, setHazardZones] = useState(null);
+  const [disasterTypes, setDisasterTypes] = useState([]);
+  const [disasterType, setDisasterType] = useState(null);
+  const [hazardLoading, setHazardLoading] = useState(false);
+  const [hazardError, setHazardError] = useState(null);
   const [villageBoundaries, setVillageBoundaries] = useState(null);
   const [siteBoundaries, setSiteBoundaries] = useState(null);
   const [selectedVillage, setSelectedVillage] = useState(null);
@@ -46,6 +52,8 @@ export default function App() {
   const [lastSyncTime, setLastSyncTime] = useState(new Date().toLocaleTimeString());
   const [rescueCount, setRescueCount] = useState(0);
   const [replanEvent, setReplanEvent] = useState(null);
+  const regionLoadSequence = useRef(0);
+  const routeLoadSequence = useRef(0);
 
   // Live health ping to FastAPI
   useEffect(() => {
@@ -67,78 +75,129 @@ export default function App() {
     };
   }, []);
 
-  // Load all region base data
-  const loadRegionData = useCallback(async (currentRegion) => {
-    try {
-      setSelectedVillage(null);
-      setRouteGeometry(null);
-      setRouteScores(null);
-      setRecommendation(null);
-      setSuitability(null);
-      setReplanEvent(null);
-
-      const [vData, sData, hData, vbData, sbData, rCases] = await Promise.all([
-        api.getVillages(currentRegion).catch(() => []),
-        api.getSites(currentRegion).catch(() => []),
-        api.getRedZones(currentRegion).catch(() => null),
-        api.getVillageBoundaries(currentRegion).catch(() => null),
-        api.getSiteBoundaries(currentRegion).catch(() => null),
-        api.getRescueCases(currentRegion).catch(() => []),
-      ]);
-
-      setVillages(vData || []);
-      setSites(sData || []);
-      setHazardZones(hData);
-      setVillageBoundaries(vbData);
-      setSiteBoundaries(sbData);
-      setRescueCount(rCases?.length || 0);
-      setLastSyncTime(new Date().toLocaleTimeString());
-    } catch (e) {
-      console.error("Failed to load region data:", e);
-    }
-  }, []);
-
+  // Load all region base data. State is updated only after the requests settle.
   useEffect(() => {
-    loadRegionData(region);
-  }, [region, loadRegionData]);
+    const loadSequence = ++regionLoadSequence.current;
+    Promise.all([
+      api.getDisasterTypes(region),
+      api.getVillages(region).catch(() => []),
+      api.getSites(region).catch(() => []),
+      api.getVillageBoundaries(region).catch(() => null),
+      api.getSiteBoundaries(region).catch(() => null),
+      api.getRescueCases(region).catch(() => []),
+    ])
+      .then(([catalog, vData, sData, vbData, sbData, rCases]) => {
+        if (loadSequence !== regionLoadSequence.current) return;
+
+        const availableTypes = catalog?.available_disaster_types || [];
+        const defaultType = catalog?.default_disaster_type || availableTypes[0]?.value || null;
+        setVillages(vData || []);
+        setSites(sData || []);
+        setDisasterTypes(availableTypes);
+        setDisasterType(defaultType);
+        setHazardLoading(Boolean(defaultType));
+        setVillageBoundaries(vbData);
+        setSiteBoundaries(sbData);
+        setRescueCount(rCases?.length || 0);
+        setLastSyncTime(new Date().toLocaleTimeString());
+      })
+      .catch((error) => {
+        if (loadSequence !== regionLoadSequence.current) return;
+        console.error("Failed to load region data:", error);
+        setDisasterTypes([]);
+        setDisasterType(null);
+        setHazardError(NO_VERIFIED_HAZARD_LAYER_MESSAGE);
+      });
+  }, [region]);
+
+  // Load only the selected verified hazard layer. Stale responses are ignored.
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!disasterType) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    api.getRedZones(region, disasterType)
+      .then((data) => {
+        if (cancelled) return;
+        setHazardZones(data);
+        setHazardError(
+          data?.features?.length ? null : NO_VERIFIED_HAZARD_LAYER_MESSAGE,
+        );
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error("Failed to load selected hazard layer:", error);
+        setHazardZones(null);
+        setHazardError(NO_VERIFIED_HAZARD_LAYER_MESSAGE);
+      })
+      .finally(() => {
+        if (!cancelled) setHazardLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [region, disasterType]);
 
   // Refresh routes, geometry, and recommendation
   const refreshRoutesAndRecommendation = useCallback(async (currentVillage) => {
-    if (!currentVillage) {
-      setRouteGeometry(null);
-      setRouteScores(null);
-      setRecommendation(null);
-      return;
-    }
-    setRouteError(null);
+    const loadSequence = ++routeLoadSequence.current;
+    if (!currentVillage) return;
     try {
       const [geom, scores, rec] = await Promise.all([
         api.getRouteGeometry(region, currentVillage).catch(() => null),
-        api.getRoutes(region, currentVillage),
-        api.getRecommendation(region, currentVillage).catch(() => null),
+        api.getRoutes(region, currentVillage, disasterType),
+        api.getRecommendation(region, currentVillage, disasterType).catch(() => null),
       ]);
+      if (loadSequence !== routeLoadSequence.current) return;
       setRouteGeometry(geom);
       setRouteScores(scores);
       setRecommendation(rec);
     } catch (e) {
+      if (loadSequence !== routeLoadSequence.current) return;
       setRouteError(e.message);
       setRouteGeometry(null);
       setRouteScores(null);
       setRecommendation(null);
     }
-  }, [region]);
+  }, [region, disasterType]);
 
   useEffect(() => {
-    refreshRoutesAndRecommendation(selectedVillage);
-  }, [selectedVillage, refreshRoutesAndRecommendation]);
+    if (!selectedVillage) return undefined;
+    const loadSequence = ++routeLoadSequence.current;
+    let cancelled = false;
+
+    Promise.all([
+      api.getRouteGeometry(region, selectedVillage).catch(() => null),
+      api.getRoutes(region, selectedVillage, disasterType),
+      api.getRecommendation(region, selectedVillage, disasterType).catch(() => null),
+    ])
+      .then(([geom, scores, rec]) => {
+        if (cancelled || loadSequence !== routeLoadSequence.current) return;
+        setRouteGeometry(geom);
+        setRouteScores(scores);
+        setRecommendation(rec);
+      })
+      .catch((error) => {
+        if (cancelled || loadSequence !== routeLoadSequence.current) return;
+        setRouteError(error.message);
+        setRouteGeometry(null);
+        setRouteScores(null);
+        setRecommendation(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedVillage, region, disasterType]);
 
   // Load suitability
   useEffect(() => {
-    if (!selectedVillage) {
-      setSuitability(null);
-      return;
-    }
-    setSuitabilityError(null);
+    if (!selectedVillage) return;
     api.getSuitability(region, selectedVillage)
       .then(setSuitability)
       .catch((e) => {
@@ -154,8 +213,8 @@ export default function App() {
       await api.setVerification(region, selectedVillage, site, status, "Verified via AapdaDrishti Console");
       
       const [newScores, newRec] = await Promise.all([
-        api.getRoutes(region, selectedVillage),
-        api.getRecommendation(region, selectedVillage).catch(() => null),
+        api.getRoutes(region, selectedVillage, disasterType),
+        api.getRecommendation(region, selectedVillage, disasterType).catch(() => null),
       ]);
       setRouteScores(newScores);
       setRecommendation(newRec);
@@ -173,8 +232,65 @@ export default function App() {
     }
   };
 
+  const handleSelectVillage = (village) => {
+    routeLoadSequence.current += 1;
+    setSelectedVillage(village);
+    setRouteGeometry(null);
+    setRouteScores(null);
+    setRecommendation(null);
+    setRouteError(null);
+    setSuitability(null);
+    setSuitabilityError(null);
+  };
+
+  const handleDisasterTypeChange = (nextDisasterType) => {
+    routeLoadSequence.current += 1;
+    setDisasterType(nextDisasterType);
+    setHazardZones(null);
+    setHazardError(null);
+    setHazardLoading(true);
+    setRouteScores(null);
+    setRecommendation(null);
+    setRouteError(null);
+    setReplanEvent(null);
+  };
+
+  const handleRegionChange = (nextRegion) => {
+    if (nextRegion === region) return;
+    regionLoadSequence.current += 1;
+    routeLoadSequence.current += 1;
+    setSelectedVillage(null);
+    setVillages([]);
+    setSites([]);
+    setVillageBoundaries(null);
+    setSiteBoundaries(null);
+    setRouteGeometry(null);
+    setRouteScores(null);
+    setRecommendation(null);
+    setRouteError(null);
+    setSuitability(null);
+    setSuitabilityError(null);
+    setReplanEvent(null);
+    setDisasterTypes([]);
+    setDisasterType(null);
+    setHazardZones(null);
+    setHazardError(null);
+    setHazardLoading(false);
+    setRescueCount(0);
+    setRegion(nextRegion);
+  };
+
   const currentRegionMeta = REGIONS.find((r) => r.value === region) || REGIONS[0];
-  const redZoneVillages = villages.filter((v) => v.red_zone_level === "Red Zone");
+  const selectedDisasterMeta = disasterTypes.find((item) => item.value === disasterType) || null;
+  const incidentContext = selectedDisasterMeta
+    ? {
+        region: currentRegionMeta.label,
+        disasterType: selectedDisasterMeta.label,
+        dataset: selectedDisasterMeta.dataset,
+        lastUpdated: selectedDisasterMeta.last_updated,
+        status: selectedDisasterMeta.status,
+      }
+    : null;
   const totalPopAtRisk = villages.reduce((acc, v) => acc + (v.population || 0), 0);
 
   return (
@@ -348,7 +464,7 @@ export default function App() {
             {REGIONS.map((r) => (
               <button
                 key={r.value}
-                onClick={() => setRegion(r.value)}
+                onClick={() => handleRegionChange(r.value)}
                 style={{
                   padding: "5px 12px",
                   borderRadius: "var(--radius-sm)",
@@ -376,13 +492,22 @@ export default function App() {
           <div style={{ height: "100%", display: "flex", flexDirection: "column", gap: "10px", minHeight: 0 }}>
             {/* Top Compact KPI Ribbon */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", flexShrink: 0 }}>
-              <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-                <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
-                  {currentRegionMeta.label} Evacuation Corridors
-                </h2>
-                <span style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
-                  {currentRegionMeta.district}
-                </span>
+              <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap", minWidth: 0 }}>
+                <div style={{ minWidth: "220px" }}>
+                  <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
+                    {currentRegionMeta.label} Evacuation Corridors
+                  </h2>
+                  <span style={{ fontSize: "0.72rem", color: "var(--text-secondary)" }}>
+                    {currentRegionMeta.district}
+                  </span>
+                </div>
+                <DisasterTypeSelector
+                  options={disasterTypes}
+                  value={disasterType || ""}
+                  onChange={handleDisasterTypeChange}
+                  context={incidentContext}
+                  disabled={disasterTypes.length === 0}
+                />
               </div>
 
               {/* 4 Mini KPI Readouts */}
@@ -414,13 +539,17 @@ export default function App() {
                     villages={villages}
                     sites={sites}
                     hazardZones={hazardZones}
+                    disasterType={disasterType}
+                    disasterLabel={selectedDisasterMeta?.label}
+                    hazardLoading={hazardLoading}
+                    hazardUnavailableMessage={hazardError}
                     villageBoundaries={villageBoundaries}
                     siteBoundaries={siteBoundaries}
                     routeGeometry={routeGeometry}
                     routeScores={routeScores}
                     recommendation={recommendation}
                     selectedVillage={selectedVillage}
-                    onSelectVillage={setSelectedVillage}
+                    onSelectVillage={handleSelectVillage}
                   />
                 </ErrorBoundary>
               </div>
@@ -433,7 +562,7 @@ export default function App() {
                     village={selectedVillage}
                     villages={villages}
                     sites={sites}
-                    onSelectVillage={setSelectedVillage}
+                    onSelectVillage={handleSelectVillage}
                     routeScores={routeScores}
                     recommendation={recommendation}
                     suitability={suitability}

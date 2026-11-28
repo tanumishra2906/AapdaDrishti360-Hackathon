@@ -30,6 +30,12 @@ from pathlib import Path
 from fastapi import UploadFile, File, Form, status
 from fastapi.staticfiles import StaticFiles
 
+from regions.hazard_layers import (
+    HazardLayerUnavailable,
+    build_disaster_catalog,
+    filter_hazards,
+)
+
 REGIONS = {"uttarakhand", "odisha"}
 BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND_DIR.parent
@@ -360,6 +366,7 @@ class RouteFeasibility(BaseModel):
     verification_status: str
     verification_note: str
     route_feasibility_score: float
+    disaster_type: Optional[str] = None
 
 class VerificationStatus(str, Enum):
     verified_clear = "verified_clear"
@@ -426,11 +433,22 @@ def get_villages(region: str):
     return records
 
 
-@app.get("/{region}/red-zones")
-def get_red_zones(region: str):
+@app.get("/{region}/disaster-types")
+def get_disaster_types(region: str):
     path = _require_file(region, "hazard_zones.geojson")
-    gdf = gpd.read_file(path)
-    return json.loads(gdf.to_json())
+    hazards = gpd.read_file(path)
+    return build_disaster_catalog(region, hazards)
+
+
+@app.get("/{region}/red-zones")
+def get_red_zones(region: str, disaster_type: Optional[str] = None):
+    path = _require_file(region, "hazard_zones.geojson")
+    hazards = gpd.read_file(path)
+    try:
+        selected, _ = filter_hazards(hazards, disaster_type)
+    except HazardLayerUnavailable as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return json.loads(selected.to_json())
 
 
 @app.get("/{region}/sites", response_model=list[RelocationSite])
@@ -448,23 +466,39 @@ def get_suitability(region: str, village: str):
     return df.to_dict(orient="records")
 
 
-@app.get("/{region}/routes/{village}", response_model=list[RouteFeasibility])
-def get_routes(region: str, village: str):
+@app.get(
+    "/{region}/routes/{village}",
+    response_model=list[RouteFeasibility],
+    response_model_exclude_none=True,
+)
+def get_routes(region: str, village: str, disaster_type: Optional[str] = None):
     mod = _route_module(region)
-    df = mod.score_routes(village)
+    try:
+        if disaster_type is None:
+            df = mod.score_routes(village)
+        else:
+            df = mod.score_routes(village, disaster_type=disaster_type)
+    except HazardLayerUnavailable as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if df is None or df.empty:
         raise HTTPException(status_code=503, detail=f"No route data for '{village}' in {region}. Has build_routes.py been run?")
     return df.to_dict(orient="records")
 
 
 @app.get("/{region}/recommendation/{village}")
-def get_recommendation(region: str, village: str):
+def get_recommendation(region: str, village: str, disaster_type: Optional[str] = None):
     mod = _route_module(region)
-    df = mod.score_routes(village)
+    try:
+        if disaster_type is None:
+            df = mod.score_routes(village)
+        else:
+            df = mod.score_routes(village, disaster_type=disaster_type)
+    except HazardLayerUnavailable as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"No routes found for village '{village}' in {region}")
     top = df.iloc[0].to_dict()
-    return {
+    response = {
         "region": region,
         "village": village,
         "recommended_site": top["site"],
@@ -472,6 +506,9 @@ def get_recommendation(region: str, village: str):
         "verification_status": top["verification_status"],
         "full_ranking": df.to_dict(orient="records"),
     }
+    if disaster_type is not None:
+        response["disaster_type"] = top.get("disaster_type", disaster_type)
+    return response
 
 @app.post("/{region}/verification/block-point")
 def post_block_point(region: str, req: BlockPointRequest):

@@ -1,5 +1,5 @@
 // src/components/MapView.jsx
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -26,6 +26,17 @@ const BOUNDARY_ZOOM_THRESHOLD = 13;
 const HAZARD_COLOR = {
   landslide: "#DC2626",
   cloudburst: "#EA580C",
+  cyclone: "#7C3AED",
+  storm_surge: "#0284C7",
+  coastal_erosion: "#0D9488",
+};
+
+const HAZARD_LABEL = {
+  landslide: "Landslide",
+  cloudburst: "Cloudburst",
+  cyclone: "Cyclone",
+  storm_surge: "Flood / Storm Surge",
+  coastal_erosion: "Coastal Erosion",
 };
 
 // Watermark-free, high reliability map tile providers with safe zoom caps
@@ -72,14 +83,14 @@ function ZoomWatcher({ onZoomChange }) {
 }
 
 // Controller component to programmatically pan/zoom and prevent grey tile glitches
-function MapController({ region, center, zoom, selectedVillage, villages = [] }) {
+function MapController({ region, center, selectedVillage, villages = [] }) {
   const map = useMap();
 
   // Smoothly fly to new center whenever region changes
   useEffect(() => {
     if (center && map) {
       try {
-        map.flyTo(center, zoom || 11, { duration: 1.2 });
+        map.flyTo(center, 11, { duration: 1.2 });
         map.invalidateSize();
       } catch (err) {
         console.warn("MapController flyTo error:", err);
@@ -94,7 +105,9 @@ function MapController({ region, center, zoom, selectedVillage, villages = [] })
     if (v && v.lat && v.lon) {
       try {
         map.flyTo([v.lat, v.lon], 13, { duration: 1.0 });
-      } catch {}
+      } catch {
+        // Leaflet can reject a flyTo while the map is being remounted.
+      }
     }
   }, [selectedVillage, villages, map]);
 
@@ -104,13 +117,17 @@ function MapController({ region, center, zoom, selectedVillage, villages = [] })
     const timer = setTimeout(() => {
       try {
         map.invalidateSize();
-      } catch {}
+      } catch {
+        // A resize can race with Leaflet teardown.
+      }
     }, 150);
 
     const handleResize = () => {
       try {
         map.invalidateSize();
-      } catch {}
+      } catch {
+        // The map may already be disposed during cleanup.
+      }
     };
 
     window.addEventListener("resize", handleResize);
@@ -129,6 +146,10 @@ export default function MapView({
   villages = [],
   sites = [],
   hazardZones,
+  disasterType,
+  disasterLabel,
+  hazardLoading = false,
+  hazardUnavailableMessage,
   villageBoundaries,
   siteBoundaries,
   routeGeometry,
@@ -164,6 +185,7 @@ export default function MapView({
 
   const onEachHazard = (feature, layer) => {
     const props = feature?.properties || {};
+    const hazardLabel = HAZARD_LABEL[props.hazard_type] || props.hazard_type || "Hazard";
     layer.bindPopup(`
       <div style="min-width: 190px;">
         <div style="font-family: var(--font-mono); font-size: 0.68rem; color: #DC2626; text-transform: uppercase; font-weight: 700;">
@@ -171,7 +193,7 @@ export default function MapView({
         </div>
         <strong style="font-size: 0.95rem; color: #0F172A;">${props.name || "Landslide Corridor"}</strong><br/>
         <div style="font-size: 0.78rem; margin: 4px 0; color: #475569;">
-          Type: <strong>${props.hazard_type || "landslide"}</strong> (${props.year || "Recorded"})<br/>
+          Type: <strong>${hazardLabel}</strong> (${props.year || "Recorded"})<br/>
           Buffer: <strong>${props.buffer_km || 1} km radius</strong>
         </div>
         <div style="font-size: 0.72rem; color: #94A3B8; border-top: 1px solid #E2E8F0; padding-top: 4px;">
@@ -284,7 +306,7 @@ export default function MapView({
     const sourceNote = isEstimated
       ? "Estimated Buffer (approximate, unsurveyed)"
       : "Real OSM Survey Boundary";
-    const riskExplanation = village?.vulnerability_reason || explainRiskLevel(village?.red_zone_level);
+    const riskExplanation = explainRiskLevel(village?.red_zone_level, disasterLabel);
 
     layer.bindPopup(`
       <div style="min-width: 220px;">
@@ -465,7 +487,34 @@ export default function MapView({
         </div>
       )}
 
-      <MapLegend />
+      <MapLegend
+        hazardZones={hazardZones}
+        disasterLabel={disasterLabel}
+        noLayerMessage={!hazardLoading ? hazardUnavailableMessage : null}
+      />
+
+      {!hazardLoading && hazardUnavailableMessage && (
+        <div
+          role="status"
+          style={{
+            position: "absolute",
+            top: "68px",
+            left: "16px",
+            zIndex: 1000,
+            maxWidth: "360px",
+            padding: "8px 10px",
+            borderRadius: "var(--radius-sm)",
+            border: "1px solid #F59E0B",
+            background: "rgba(255, 251, 235, 0.96)",
+            color: "#92400E",
+            fontSize: "0.75rem",
+            fontWeight: 600,
+            boxShadow: "var(--shadow-sm)",
+          }}
+        >
+          {hazardUnavailableMessage}
+        </div>
+      )}
 
       <MapContainer
         center={currentCenter}
@@ -495,7 +544,7 @@ export default function MapView({
         {/* Hazard Zones GeoJSON */}
         {hazardZones && hazardZones.features?.length > 0 && (
           <GeoJSON
-            key={`hazard-${region}-${hazardZones.features.length}`}
+            key={`hazard-${region}-${disasterType || "all"}-${hazardZones.features.length}`}
             data={hazardZones}
             style={hazardStyle}
             onEachFeature={onEachHazard}
@@ -519,7 +568,7 @@ export default function MapView({
           <>
             {villageBoundaries && villageBoundaries.features?.length > 0 && (
               <GeoJSON
-                key={`village-boundaries-${selectedVillage || 'none'}-${villageBoundaries.features.length}`}
+                key={`village-boundaries-${disasterType || 'all'}-${selectedVillage || 'none'}-${villageBoundaries.features.length}`}
                 data={villageBoundaries}
                 style={villageBoundaryStyle}
                 onEachFeature={onEachVillageBoundary}
@@ -541,7 +590,7 @@ export default function MapView({
               if (v.lat == null || v.lon == null) return null;
               const isSelected = v.name === selectedVillage;
               const color = zoneColor(v.red_zone_level);
-              const riskExplanation = v.vulnerability_reason || explainRiskLevel(v.red_zone_level);
+              const riskExplanation = explainRiskLevel(v.red_zone_level, disasterLabel);
 
               return (
                 <CircleMarker
