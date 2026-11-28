@@ -1,7 +1,22 @@
-import React, { useState } from "react";
+import { useState } from "react";
 
-export default function MapLegend() {
+const HAZARD_STYLES = {
+  landslide: { label: "Landslide", color: "#DC2626" },
+  cloudburst: { label: "Cloudburst", color: "#EA580C" },
+  cyclone: { label: "Cyclone", color: "#7C3AED" },
+  storm_surge: { label: "Flood / Storm Surge", color: "#0284C7" },
+  coastal_erosion: { label: "Coastal Erosion", color: "#0D9488" },
+};
+
+export default function MapLegend({ hazardZones, disasterLabel, noLayerMessage }) {
   const [isOpen, setIsOpen] = useState(true);
+  const hazardTypes = [
+    ...new Set(
+      (hazardZones?.features || [])
+        .map((feature) => feature?.properties?.hazard_type)
+        .filter(Boolean),
+    ),
+  ];
 
 
   return (
@@ -118,18 +133,38 @@ export default function MapLegend() {
             </div>
           </div>
 
-          {/* Hazards */}
+          {/* Selected hazard layer only */}
           <div style={{ borderTop: "1px solid var(--border)", paddingTop: "6px" }}>
-            <div style={{ display: "flex", gap: "12px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                <span style={{ width: "10px", height: "10px", background: "rgba(196,67,46,0.3)", border: "1px dashed #c4432e" }} />
-                <span>Landslide</span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                <span style={{ width: "10px", height: "10px", background: "rgba(224,122,63,0.3)", border: "1px dashed #e07a3f" }} />
-                <span>Cloudburst</span>
-              </div>
+            <div className="eyebrow" style={{ fontSize: "0.62rem", marginBottom: "5px", color: "var(--text-secondary)" }}>
+              Selected Hazard Layer
             </div>
+            {hazardTypes.length > 0 ? (
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                {hazardTypes.map((hazardType) => {
+                  const style = HAZARD_STYLES[hazardType] || {
+                    label: disasterLabel || hazardType,
+                    color: "#EA580C",
+                  };
+                  return (
+                    <div key={hazardType} style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                      <span
+                        style={{
+                          width: "10px",
+                          height: "10px",
+                          background: `${style.color}2E`,
+                          border: `1px dashed ${style.color}`,
+                        }}
+                      />
+                      <span>{style.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ color: "#92400E", fontSize: "0.7rem", lineHeight: 1.35 }}>
+                {noLayerMessage || "Loading selected hazard layer…"}
+              </div>
+            )}
           </div>
         </div>
       )}

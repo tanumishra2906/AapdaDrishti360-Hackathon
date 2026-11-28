@@ -66,16 +66,21 @@ export const PRIORITY_BG = {
 /**
  * Explains in clear, plain English what each risk category signifies for command decision makers.
  */
-export function explainRiskLevel(level) {
+export function explainRiskLevel(level, disasterLabel = null) {
+  const selectedContext = disasterLabel ? `${disasterLabel} view: ` : "";
+  const overallNote = disasterLabel
+    ? ` The village category remains an overall vulnerability classification; use the displayed ${disasterLabel} layer and hazard-specific route score for this incident context.`
+    : "";
+
   switch (level) {
     case "Red Zone":
-      return "Imminent or active high hazard exposure. Overlaps historical landslide/cloudburst buffer zone with severe terrain instability. Priority 1 pre-emption & relocation required.";
+      return `${selectedContext}high-priority relocation area with severe baseline vulnerability.${overallNote}`;
     case "Warning":
-      return "Elevated risk threshold. Proximity to active catchment/hazard corridors with moderate slope vulnerability. Monitored for immediate evacuation trigger.";
+      return `${selectedContext}elevated baseline vulnerability; verify the selected hazard corridor before movement.${overallNote}`;
     case "Watch":
-      return "Precautionary status. Peripheral hazard proximity with low-to-moderate baseline vulnerability. Evacuation routes and reception centers on standby.";
+      return `${selectedContext}precautionary baseline status; keep evacuation routes and reception centers on standby.${overallNote}`;
     case "Safe":
     default:
-      return "Baseline low hazard exposure. Beyond direct historical hazard buffers with stable topographical index. Suitable for shelter reception or normal operations.";
+      return `${selectedContext}lower baseline vulnerability, subject to the selected mapped layer and current field verification.${overallNote}`;
   }
 }

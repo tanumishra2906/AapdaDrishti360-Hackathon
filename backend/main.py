@@ -8,7 +8,7 @@ regions/{region}/data/processed/.
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional
+from typing import Any, Optional
 from enum import Enum
 import pandas as pd
 import geopandas as gpd
@@ -29,6 +29,13 @@ from pathlib import Path
 
 from fastapi import UploadFile, File, Form, status
 from fastapi.staticfiles import StaticFiles
+
+from regions.hazard_layers import (
+    HazardLayerUnavailable,
+    build_disaster_catalog,
+    filter_hazards,
+)
+from regions.rerouting import reroute_region
 
 REGIONS = {"uttarakhand", "odisha"}
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -360,6 +367,7 @@ class RouteFeasibility(BaseModel):
     verification_status: str
     verification_note: str
     route_feasibility_score: float
+    disaster_type: Optional[str] = None
 
 class VerificationStatus(str, Enum):
     verified_clear = "verified_clear"
@@ -408,8 +416,9 @@ class SiteSuitability(BaseModel):
 class BlockPointRequest(BaseModel):
     village: str
     site: str
-    lat: float
-    lon: float
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    edge_id: Optional[dict[str, Any]] = None
     note: str = ""
     source: str = "manual"  # "manual" | "drone_ai"
 
@@ -426,11 +435,22 @@ def get_villages(region: str):
     return records
 
 
-@app.get("/{region}/red-zones")
-def get_red_zones(region: str):
+@app.get("/{region}/disaster-types")
+def get_disaster_types(region: str):
     path = _require_file(region, "hazard_zones.geojson")
-    gdf = gpd.read_file(path)
-    return json.loads(gdf.to_json())
+    hazards = gpd.read_file(path)
+    return build_disaster_catalog(region, hazards)
+
+
+@app.get("/{region}/red-zones")
+def get_red_zones(region: str, disaster_type: Optional[str] = None):
+    path = _require_file(region, "hazard_zones.geojson")
+    hazards = gpd.read_file(path)
+    try:
+        selected, _ = filter_hazards(hazards, disaster_type)
+    except HazardLayerUnavailable as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return json.loads(selected.to_json())
 
 
 @app.get("/{region}/sites", response_model=list[RelocationSite])
@@ -448,23 +468,39 @@ def get_suitability(region: str, village: str):
     return df.to_dict(orient="records")
 
 
-@app.get("/{region}/routes/{village}", response_model=list[RouteFeasibility])
-def get_routes(region: str, village: str):
+@app.get(
+    "/{region}/routes/{village}",
+    response_model=list[RouteFeasibility],
+    response_model_exclude_none=True,
+)
+def get_routes(region: str, village: str, disaster_type: Optional[str] = None):
     mod = _route_module(region)
-    df = mod.score_routes(village)
+    try:
+        if disaster_type is None:
+            df = mod.score_routes(village)
+        else:
+            df = mod.score_routes(village, disaster_type=disaster_type)
+    except HazardLayerUnavailable as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if df is None or df.empty:
         raise HTTPException(status_code=503, detail=f"No route data for '{village}' in {region}. Has build_routes.py been run?")
     return df.to_dict(orient="records")
 
 
 @app.get("/{region}/recommendation/{village}")
-def get_recommendation(region: str, village: str):
+def get_recommendation(region: str, village: str, disaster_type: Optional[str] = None):
     mod = _route_module(region)
-    df = mod.score_routes(village)
+    try:
+        if disaster_type is None:
+            df = mod.score_routes(village)
+        else:
+            df = mod.score_routes(village, disaster_type=disaster_type)
+    except HazardLayerUnavailable as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"No routes found for village '{village}' in {region}")
     top = df.iloc[0].to_dict()
-    return {
+    response = {
         "region": region,
         "village": village,
         "recommended_site": top["site"],
@@ -472,15 +508,13 @@ def get_recommendation(region: str, village: str):
         "verification_status": top["verification_status"],
         "full_ranking": df.to_dict(orient="records"),
     }
+    if disaster_type is not None:
+        response["disaster_type"] = top.get("disaster_type", disaster_type)
+    return response
 
 @app.post("/{region}/verification/block-point")
 def post_block_point(region: str, req: BlockPointRequest):
-    """Mark a specific point on a route as blocked (manual map click or
-    drone detection) and attempt an automatic detour to the same site
-    before falling back to re-ranking a different site."""
-    mod = importlib.import_module(f"regions.{region}.build_routes")
-    route_mod = _route_module(region)
-
+    """Calculate a temporary detour around a selected road segment."""
     villages_gdf = gpd.read_file(_require_file(region, "villages.geojson"))
     sites_gdf = gpd.read_file(_require_file(region, "relocation_sites.geojson"))
     village_row = villages_gdf[villages_gdf["name"] == req.village]
@@ -489,38 +523,28 @@ def post_block_point(region: str, req: BlockPointRequest):
     if village_row.empty or site_row.empty:
         raise HTTPException(status_code=422, detail="Unknown village or site")
 
-    G = mod.load_graph()
-    hazards = gpd.read_file(_require_file(region, "hazard_zones.geojson"))
-
-    nodes, geom, dist_km = mod.build_route_avoiding_point(
-        G, village_row.iloc[0].geometry, site_row.iloc[0].geometry, req.lat, req.lon
+    result = reroute_region(
+        region,
+        village_row.iloc[0].geometry,
+        site_row.iloc[0].geometry,
+        lat=req.lat,
+        lon=req.lon,
+        edge_id=req.edge_id,
     )
-
-    if geom is None:
-        route_mod.set_verification(req.village, req.site, "verified_blocked",
-            req.note or f"[{req.source}] Blocked near ({req.lat},{req.lon}) - no detour found")
-        return {"status": "no_detour", "message": "Site unreachable via any road - falling back to next-best site.",
-                "recommendation": route_mod.score_routes(req.village).to_dict(orient="records")}
-
-    overlaps = mod.hazard_overlap(geom, hazards)
-
-    original_routes = pd.read_csv(_file_path(region, f"routes_{req.village.lower()}.csv"))
-    orig_row = original_routes[original_routes["site"] == req.site]
-    orig_dist = orig_row.iloc[0]["distance_km"] if not orig_row.empty else dist_km
-    delta_km = round(dist_km - orig_dist, 1)
-
-    route_mod.set_verification(req.village, req.site, "verified_clear",
-        req.note or f"[{req.source}] Rerouted around blockage, +{delta_km}km detour")
-
-    return {
-        "status": "rerouted",
-        "region": region, "village": req.village, "site": req.site,
-        "original_distance_km": round(orig_dist, 1),
-        "new_distance_km": round(dist_km, 1),
-        "detour_added_km": delta_km,
-        "hazard_overlap_count": len(overlaps),
-        "message": f"Detour found - same site still reachable, +{delta_km}km added"
+    response = {
+        **result,
+        "region": region,
+        "village": req.village,
+        "site": req.site,
+        "new_distance_km": result["alternative_distance_km"],
+        "detour_added_km": result["additional_distance_km"],
     }
+    response["message"] = (
+        f"Detour found; additional distance is {result['additional_distance_km']} km."
+        if result["success"]
+        else result["failure_reason"]
+    )
+    return response
 
 
 @app.post("/{region}/verification/drone-check")
