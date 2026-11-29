@@ -12,6 +12,7 @@ import {
 import { zoneColor, explainRiskLevel } from "./HazardZoneColor";
 import { routePathColor } from "./SignalBar";
 import MapLegend from "./MapLegend";
+import RoadConditionPanel from "./RoadConditionPanel";
 import "leaflet/dist/leaflet.css";
 
 const REGION_CENTER = {
@@ -82,8 +83,28 @@ function ZoomWatcher({ onZoomChange }) {
   return null;
 }
 
+function RoadLocationPicker({ enabled, onPick }) {
+  const map = useMap();
+  useMapEvents({
+    click: (event) => {
+      if (enabled) onPick?.(event.latlng.lat, event.latlng.lng);
+    },
+  });
+
+  useEffect(() => {
+    if (!map) return undefined;
+    const container = map.getContainer();
+    const previousCursor = container.style.cursor;
+    if (enabled) container.style.cursor = "crosshair";
+    return () => {
+      container.style.cursor = previousCursor;
+    };
+  }, [enabled, map]);
+  return null;
+}
+
 // Controller component to programmatically pan/zoom and prevent grey tile glitches
-function MapController({ region, center, selectedVillage, villages = [] }) {
+function MapController({ region, center, selectedVillage, villages = [], selectedRoadCondition }) {
   const map = useMap();
 
   // Smoothly fly to new center whenever region changes
@@ -110,6 +131,17 @@ function MapController({ region, center, selectedVillage, villages = [] }) {
       }
     }
   }, [selectedVillage, villages, map]);
+
+  useEffect(() => {
+    const lat = selectedRoadCondition?.coordinates?.lat;
+    const lon = selectedRoadCondition?.coordinates?.lon;
+    if (!map || lat == null || lon == null) return;
+    try {
+      map.flyTo([lat, lon], Math.max(map.getZoom(), 14), { duration: 1.0 });
+    } catch {
+      // A selection can race with a map remount when the operator switches regions.
+    }
+  }, [selectedRoadCondition, map]);
 
   // Trigger tile re-draw whenever selection changes or window resizes
   useEffect(() => {
@@ -157,14 +189,49 @@ export default function MapView({
   recommendation,
   selectedVillage,
   onSelectVillage,
+  roadConditions = [],
+  selectedRoadConditionId,
+  onSelectRoadCondition,
+  onSetRoadConditionLocation,
+  onUpdateRoadCondition,
 }) {
   const [zoom, setZoom] = useState(11);
   const [baseMapKey, setBaseMapKey] = useState("esri_topo");
+  const [locatingConditionId, setLocatingConditionId] = useState(null);
+  const [roadConditionActionError, setRoadConditionActionError] = useState("");
   const containerRef = useRef(null);
   const showBoundaries = zoom >= BOUNDARY_ZOOM_THRESHOLD;
 
   const currentCenter = REGION_CENTER[region] || REGION_CENTER.rudraprayag;
   const activeBasemap = BASEMAPS[baseMapKey] || BASEMAPS.esri_topo;
+  const selectedRoadCondition = roadConditions.find(
+    (item) => item.detection_id === selectedRoadConditionId,
+  ) || roadConditions[0] || null;
+  const suggestedRoadRoute = selectedRoadCondition?.route_recalculation?.suggested_route;
+  const suggestedRoadRouteLabel = suggestedRoadRoute?.status === "restricted_route"
+    ? "Penalty-Adjusted Recommended Route"
+    : "AI-Suggested Alternative Route";
+
+  const handleRoadLocationPick = async (lat, lon) => {
+    if (!locatingConditionId) return;
+    const detectionId = locatingConditionId;
+    setLocatingConditionId(null);
+    setRoadConditionActionError("");
+    try {
+      await onSetRoadConditionLocation?.(detectionId, lat, lon);
+    } catch (error) {
+      setRoadConditionActionError(error.message || "Could not match the selected location to a road segment.");
+    }
+  };
+
+  const handleRoadConditionUpdate = async (detectionId, verificationStatus, availabilityStatus) => {
+    setRoadConditionActionError("");
+    try {
+      await onUpdateRoadCondition?.(detectionId, verificationStatus, availabilityStatus);
+    } catch (error) {
+      setRoadConditionActionError(error.message || "Could not update the road condition.");
+    }
+  };
 
   const recommendedSiteName = recommendation?.recommended_site;
   const topRouteScore = routeScores?.find(
@@ -493,6 +560,17 @@ export default function MapView({
         noLayerMessage={!hazardLoading ? hazardUnavailableMessage : null}
       />
 
+      <RoadConditionPanel
+        conditions={roadConditions}
+        selectedId={selectedRoadCondition?.detection_id}
+        onSelect={onSelectRoadCondition}
+        isLocating={locatingConditionId === selectedRoadCondition?.detection_id}
+        onBeginLocation={() => setLocatingConditionId(selectedRoadCondition?.detection_id)}
+        onCancelLocation={() => setLocatingConditionId(null)}
+        onUpdate={handleRoadConditionUpdate}
+        actionError={roadConditionActionError}
+      />
+
       {!hazardLoading && hazardUnavailableMessage && (
         <div
           role="status"
@@ -525,11 +603,16 @@ export default function MapView({
       >
 
         <ZoomWatcher onZoomChange={setZoom} />
+        <RoadLocationPicker
+          enabled={Boolean(locatingConditionId)}
+          onPick={handleRoadLocationPick}
+        />
         <MapController
           region={region}
           center={currentCenter}
           villages={villages}
           selectedVillage={selectedVillage}
+          selectedRoadCondition={selectedRoadCondition}
         />
 
 
@@ -562,6 +645,65 @@ export default function MapView({
             onEachFeature={onEachRoute}
           />
         )}
+
+        {/* Persisted drone-detected dynamic road conditions */}
+        {roadConditions.map((condition) => (
+          condition.road_segment?.geometry ? (
+            <GeoJSON
+              key={`road-condition-${condition.detection_id}-${condition.availability_status}`}
+              data={{
+                type: "Feature",
+                properties: { detection_id: condition.detection_id },
+                geometry: condition.road_segment.geometry,
+              }}
+              style={{
+                color: condition.availability_status === "blocked" && condition.verification_status !== "detected" ? "#DC2626" : "#F59E0B",
+                weight: 9,
+                opacity: 0.95,
+                dashArray: condition.availability_status === "restricted" ? "8 6" : null,
+                lineCap: "round",
+              }}
+              eventHandlers={{ click: () => onSelectRoadCondition?.(condition.detection_id) }}
+            />
+          ) : null
+        ))}
+
+        {suggestedRoadRoute?.geometry && (
+          <GeoJSON
+            key={`ai-alternative-${selectedRoadCondition?.detection_id}`}
+            data={{
+              type: "Feature",
+              properties: { label: suggestedRoadRouteLabel },
+              geometry: suggestedRoadRoute.geometry,
+            }}
+            style={{ color: "#10B981", weight: 7, opacity: 1, lineCap: "round" }}
+            onEachFeature={(_, layer) => layer.bindPopup(
+              `<strong style="color:#047857;">${suggestedRoadRouteLabel}</strong><br/>${suggestedRoadRoute.village} → ${suggestedRoadRoute.site}`,
+            )}
+          />
+        )}
+
+        {roadConditions.map((condition) => {
+          const lat = condition.coordinates?.lat;
+          const lon = condition.coordinates?.lon;
+          if (lat == null || lon == null) return null;
+          const color = condition.availability_status === "blocked" && condition.verification_status !== "detected" ? "#DC2626" : "#F59E0B";
+          return (
+            <CircleMarker
+              key={`road-condition-marker-${condition.detection_id}`}
+              center={[lat, lon]}
+              radius={condition.detection_id === selectedRoadCondition?.detection_id ? 10 : 7}
+              pathOptions={{ color: "#FFFFFF", fillColor: color, fillOpacity: 1, weight: 2 }}
+              eventHandlers={{ click: () => onSelectRoadCondition?.(condition.detection_id) }}
+            >
+              <Popup>
+                <strong>{String(condition.category || "Road obstruction").replaceAll("_", " ")}</strong><br />
+                {condition.reason}<br />
+                <small>{condition.verification_status} · {Math.round(Number(condition.confidence || 0) * 100)}% confidence</small>
+              </Popup>
+            </CircleMarker>
+          );
+        })}
 
         {/* Detailed Boundary Polygons (zoom >= 13) */}
         {showBoundaries ? (

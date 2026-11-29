@@ -103,6 +103,7 @@ async function request(region, path, options = {}) {
     if (pathname === "/villages/boundaries") return regData?.villageBoundaries || null;
     if (pathname === "/sites/boundaries") return regData?.siteBoundaries || null;
     if (pathname === "/rescue-cases") return regData?.rescueCases || [];
+    if (pathname === "/road-conditions") return [];
 
     throw err;
   }
@@ -126,6 +127,39 @@ async function aiRequest(path, options = {}) {
     throw error;
   }
   return data;
+}
+
+function aiUploadRequest(formData, onUploadProgress) {
+  const base = workingBase || HOST_CANDIDATES[0];
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `${base}/ai/jobs`);
+    request.setRequestHeader("Accept", "application/json");
+    request.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        onUploadProgress?.(Math.round((event.loaded / event.total) * 100));
+      }
+    });
+    request.addEventListener("load", () => {
+      let data = {};
+      try {
+        data = JSON.parse(request.responseText || "{}");
+      } catch {
+        data = {};
+      }
+      if (request.status >= 200 && request.status < 300) {
+        workingBase = base;
+        resolve(data);
+        return;
+      }
+      const error = new Error(data.detail || `AI request failed (${request.status}).`);
+      error.status = request.status;
+      reject(error);
+    });
+    request.addEventListener("error", () => reject(new Error("AI upload backend is unreachable.")));
+    request.addEventListener("abort", () => reject(new Error("AI upload was cancelled.")));
+    request.send(formData);
+  });
 }
 
 export const api = {
@@ -165,6 +199,27 @@ export const api = {
   getRecommendation: (region, village, disasterType) =>
     request(region, withDisasterType(`/recommendation/${village}`, disasterType)),
   getRescueCases: (region) => request(region, "/rescue-cases"),
+  getRoadConditions: (region, activeOnly = true) =>
+    request(region, `/road-conditions?active_only=${activeOnly ? "true" : "false"}`),
+  setRoadConditionLocation: (region, detectionId, lat, lon, selectedBy = "Field Operator") =>
+    request(region, `/road-conditions/${encodeURIComponent(detectionId)}/location`, {
+      method: "POST",
+      body: JSON.stringify({ lat, lon, selected_by: selectedBy }),
+    }),
+  updateRoadCondition: (
+    region,
+    detectionId,
+    verificationStatus,
+    availabilityStatus,
+    updatedBy = "Field Operator",
+  ) => request(region, `/road-conditions/${encodeURIComponent(detectionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      verification_status: verificationStatus,
+      availability_status: availabilityStatus,
+      updated_by: updatedBy,
+    }),
+  }),
   getRouteGeometry: (region, village) => request(region, `/routes/${village}/geometry`),
   getVillageBoundaries: (region) => request(region, "/villages/boundaries"),
   getSiteBoundaries: (region) => request(region, "/sites/boundaries"),
@@ -173,6 +228,28 @@ export const api = {
       method: "POST",
       body: formData,
     }),
+  createRoadObstructionJob: ({
+    region,
+    village,
+    site,
+    disasterType,
+    mediaFile,
+    baseLat,
+    baseLon,
+    onUploadProgress,
+  }) => {
+    const formData = new FormData();
+    formData.append("video", mediaFile);
+    formData.append("disaster_type", "road_obstruction");
+    formData.append("region", region);
+    formData.append("corridor_village", village);
+    formData.append("corridor_site", site);
+    formData.append("corridor_id", `${region}:${village}:${site}`);
+    if (disasterType) formData.append("route_disaster_type", disasterType);
+    if (baseLat !== "" && baseLat != null) formData.append("base_lat", String(baseLat));
+    if (baseLon !== "" && baseLon != null) formData.append("base_lon", String(baseLon));
+    return aiUploadRequest(formData, onUploadProgress);
+  },
   getAIJob: (jobId) => aiRequest(`/ai/jobs/${encodeURIComponent(jobId)}`),
   deleteAIJob: (jobId) => aiRequest(`/ai/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }),
   getAIOutputUrl: (path) => new URL(path, workingBase || HOST_CANDIDATES[0]).toString(),
@@ -190,6 +267,7 @@ export const api = {
     formData.append("lon", lon);
     formData.append("video", videoFile);
 
+    let lastError = null;
     for (const base of HOST_CANDIDATES) {
       try {
         const res = await fetch(`${base}/${region}/verification/drone-check`, {
@@ -201,10 +279,13 @@ export const api = {
           workingBase = base;
           return res.json();
         }
-      } catch {
+        const data = ct.includes("application/json") ? await res.json().catch(() => ({})) : {};
+        lastError = new Error(data.detail || `Drone check failed (${res.status}).`);
+      } catch (error) {
+        lastError = error;
         // Try the next configured API host.
       }
     }
-    throw new Error("Drone check backend unavailable.");
+    throw lastError || new Error("Drone check backend unavailable.");
   },
 };

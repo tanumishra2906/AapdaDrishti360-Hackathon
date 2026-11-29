@@ -2,18 +2,17 @@
 
 import importlib
 import math
-from numbers import Integral
-
 import networkx as nx
 from pyproj import CRS, Transformer
 from pyproj.exceptions import ProjError
 from shapely.errors import ShapelyError
 from shapely.geometry import LineString, MultiLineString, Point
 from shapely.ops import linemerge, transform
-from shapely.strtree import STRtree
 
 SUPPORTED_REGIONS = {"uttarakhand", "odisha"}
 MAX_SNAP_DISTANCE_M = 100
+ROAD_AMBIGUITY_DISTANCE_M = 12
+RESTRICTED_EDGE_COST_MULTIPLIER = 4.0
 
 
 def _failure(reason, blocked_edge=None, blocked_edges=None, original_distance_km=None):
@@ -25,6 +24,7 @@ def _failure(reason, blocked_edge=None, blocked_edges=None, original_distance_km
         "original_distance_km": original_distance_km,
         "alternative_distance_km": None,
         "additional_distance_km": None,
+        "original_geometry": None,
         "geometry": None,
         "failure_reason": reason,
     }
@@ -196,36 +196,29 @@ def _nearest_node(graph, point, graph_transformer, point_transformer):
     return best_node
 
 
-def _nearest_edge(point, graph_transformer, point_transformer, edge_lines):
+def _nearest_edges(point, graph_transformer, point_transformer, edge_lines, limit=2):
     edge_ids = list(edge_lines)
     projected_lines = [
         transform(graph_transformer.transform, edge_lines[edge_id][1])
         for edge_id in edge_ids
     ]
     if not projected_lines:
-        return None, None
+        return []
 
-    tree = STRtree(projected_lines)
     projected_point = transform(point_transformer.transform, point)
-    nearest = tree.nearest(projected_point)
-    if isinstance(nearest, Integral):
-        index = int(nearest)
-    else:
-        index = next(
-            (i for i, line in enumerate(projected_lines) if line is nearest),
-            None,
-        )
-        if index is None:
-            nearest_wkb = nearest.wkb
-            index = next(
-                (i for i, line in enumerate(projected_lines) if line.wkb == nearest_wkb),
-                None,
-            )
-    if index is None:
-        return None, None
+    ranked = sorted(
+        (
+            (edge_id, float(projected_point.distance(projected_line)))
+            for edge_id, projected_line in zip(edge_ids, projected_lines)
+        ),
+        key=lambda item: item[1],
+    )
+    return ranked[:limit]
 
-    distance_m = projected_point.distance(projected_lines[index])
-    return edge_ids[index], distance_m
+
+def _nearest_edge(point, graph_transformer, point_transformer, edge_lines):
+    ranked = _nearest_edges(point, graph_transformer, point_transformer, edge_lines, limit=1)
+    return ranked[0] if ranked else (None, None)
 
 
 def _edge_identifier_key(edge_id):
@@ -236,6 +229,95 @@ def _describe_edge(graph, edge_id):
     u, v, key = edge_id
     data = graph.edges[u, v, key] if graph.is_multigraph() else graph.edges[u, v]
     return _stable_edge_id((u, v, key, data))
+
+
+def _edge_geojson(graph, edge_id, edge_lines, to_wgs84):
+    line = edge_lines.get(edge_id, (None, None))[1]
+    if line is None:
+        return None
+    wgs84_line = transform(to_wgs84.transform, line)
+    return {
+        "type": "LineString",
+        "coordinates": [[float(x), float(y)] for x, y in wgs84_line.coords],
+    }
+
+
+def match_road_segment_graph(graph, lat, lon):
+    """Match coordinates to one unambiguous nearby physical road segment."""
+    if graph is None or not isinstance(graph, nx.Graph) or graph.number_of_edges() == 0:
+        return {"matched": False, "status": "graph_unavailable", "message": "Road graph is missing or contains no edges."}
+    try:
+        lat, lon = float(lat), float(lon)
+        if not math.isfinite(lat) or not math.isfinite(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+            raise ValueError("Location must use finite latitude/longitude coordinates in range.")
+        _, to_projected, point_to_projected, to_wgs84 = _projected_transformers(graph, lon, lat)
+        cleaned_graph, edge_lines = _valid_edges(graph)
+        ranked = _nearest_edges(Point(lon, lat), to_projected, point_to_projected, edge_lines, limit=8)
+        if not ranked:
+            return {"matched": False, "status": "no_road", "message": "No valid road edge was found near the detected location."}
+
+        selected_edge, distance_m = ranked[0]
+        if distance_m > MAX_SNAP_DISTANCE_M:
+            return {
+                "matched": False,
+                "status": "too_far",
+                "distance_m": round(distance_m, 1),
+                "message": f"Nearest road edge is {distance_m:.1f} m away, beyond the {MAX_SNAP_DISTANCE_M} m snap limit.",
+            }
+
+        selected_data = (
+            cleaned_graph.edges[selected_edge[0], selected_edge[1], selected_edge[2]]
+            if cleaned_graph.is_multigraph()
+            else cleaned_graph.edges[selected_edge[0], selected_edge[1]]
+        )
+        selected_osmid = selected_data.get("osmid")
+        competing = None
+        for candidate_edge, candidate_distance in ranked[1:]:
+            candidate_data = (
+                cleaned_graph.edges[candidate_edge[0], candidate_edge[1], candidate_edge[2]]
+                if cleaned_graph.is_multigraph()
+                else cleaned_graph.edges[candidate_edge[0], candidate_edge[1]]
+            )
+            same_osmid = selected_osmid is not None and str(candidate_data.get("osmid")) == str(selected_osmid)
+            reverse = candidate_edge[0] == selected_edge[1] and candidate_edge[1] == selected_edge[0]
+            if same_osmid or reverse:
+                continue
+            competing = (candidate_edge, candidate_distance)
+            break
+
+        if competing and competing[1] - distance_m <= ROAD_AMBIGUITY_DISTANCE_M:
+            return {
+                "matched": False,
+                "status": "ambiguous",
+                "distance_m": round(distance_m, 1),
+                "alternate_distance_m": round(competing[1], 1),
+                "message": "Multiple road segments are similarly close; operator location verification is required.",
+            }
+
+        name = selected_data.get("name")
+        if isinstance(name, list):
+            name = " / ".join(str(item) for item in name)
+        return {
+            "matched": True,
+            "status": "matched",
+            "distance_m": round(distance_m, 1),
+            "edge_id": _describe_edge(cleaned_graph, selected_edge),
+            "name": str(name) if name else "Unnamed road segment",
+            "geometry": _edge_geojson(cleaned_graph, selected_edge, edge_lines, to_wgs84),
+        }
+    except (KeyError, TypeError, ValueError, OverflowError, ShapelyError, ProjError) as error:
+        return {"matched": False, "status": "error", "message": str(error)}
+
+
+def match_road_segment(region, lat, lon):
+    if region not in SUPPORTED_REGIONS:
+        return {"matched": False, "status": "unknown_region", "message": f"Unknown region '{region}'."}
+    try:
+        regional_routes = importlib.import_module(f"regions.{region}.build_routes")
+        graph = regional_routes.load_graph()
+    except (ImportError, OSError, ValueError, SyntaxError, KeyError, TypeError, nx.NetworkXException):
+        return {"matched": False, "status": "graph_unavailable", "message": f"Road graph for region '{region}' is missing or malformed."}
+    return match_road_segment_graph(graph, lat, lon)
 
 
 def _blocked_edge_ids(graph, selected_id, edge_lines):
@@ -271,7 +353,7 @@ def _blocked_edge_ids(graph, selected_id, edge_lines):
     return blocked
 
 
-def _path_edges(graph, nodes):
+def _path_edges(graph, nodes, routing_weight="length"):
     chosen = []
     total_length = 0.0
     for u, v in zip(nodes, nodes[1:]):
@@ -281,7 +363,7 @@ def _path_edges(graph, nodes):
         if graph.is_multigraph():
             key, edge_data = min(
                 data.items(),
-                key=lambda item: _edge_length(item[1]),
+                key=lambda item: float(item[1].get(routing_weight, _edge_length(item[1]))),
             )
         else:
             key, edge_data = None, data
@@ -333,7 +415,16 @@ def _path_geojson(graph, chosen_edges, edge_lines, to_wgs84):
     }
 
 
-def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, edge_id=None):
+def reroute_graph(
+    graph,
+    origin_point,
+    destination_point,
+    lat=None,
+    lon=None,
+    edge_id=None,
+    availability_status="blocked",
+    restricted_cost_multiplier=RESTRICTED_EDGE_COST_MULTIPLIER,
+):
     """Return a temporary alternative route after excluding the selected edge."""
     if graph is None or not isinstance(graph, nx.Graph) or graph.number_of_edges() == 0:
         return _failure("Road graph is missing or contains no edges.")
@@ -361,6 +452,17 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
         cleaned_graph, edge_lines = _valid_edges(graph)
         if not edge_lines:
             return _failure("Road graph contains no edges with valid length and geometry data.")
+        if availability_status not in {"blocked", "restricted"}:
+            raise ValueError("Road availability must be 'blocked' or 'restricted'.")
+        restricted_cost_multiplier = float(restricted_cost_multiplier)
+        if not math.isfinite(restricted_cost_multiplier) or restricted_cost_multiplier <= 1:
+            raise ValueError("Restricted-road cost multiplier must be greater than one.")
+        for u, v, key, data in _edge_rows(cleaned_graph):
+            length = _edge_length(data)
+            if cleaned_graph.is_multigraph():
+                cleaned_graph.edges[u, v, key]["_routing_cost"] = length
+            else:
+                cleaned_graph.edges[u, v]["_routing_cost"] = length
 
         origin = Point(origin_lon, origin_lat)
         destination = Point(destination_lon, destination_lat)
@@ -370,7 +472,7 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
             return _failure("Origin and destination snap to the same road node.")
 
         try:
-            original_nodes = nx.shortest_path(cleaned_graph, start_node, end_node, weight="length")
+            original_nodes = nx.shortest_path(cleaned_graph, start_node, end_node, weight="_routing_cost")
             original_edges, original_length_m = _path_edges(cleaned_graph, original_nodes)
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return _failure("No original road route connects the origin and destination.")
@@ -421,14 +523,21 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
             )
 
         for u, v, key in blocked_edges:
-            if cleaned_graph.is_multigraph():
-                cleaned_graph.remove_edge(u, v, key)
-            elif cleaned_graph.has_edge(u, v):
-                cleaned_graph.remove_edge(u, v)
+            if availability_status == "blocked":
+                if cleaned_graph.is_multigraph():
+                    cleaned_graph.remove_edge(u, v, key)
+                elif cleaned_graph.has_edge(u, v):
+                    cleaned_graph.remove_edge(u, v)
+            elif cleaned_graph.is_multigraph():
+                edge = cleaned_graph.edges[u, v, key]
+                edge["_routing_cost"] = float(edge["length"]) * restricted_cost_multiplier
+            else:
+                edge = cleaned_graph.edges[u, v]
+                edge["_routing_cost"] = float(edge["length"]) * restricted_cost_multiplier
 
         try:
-            alternative_nodes = nx.shortest_path(cleaned_graph, start_node, end_node, weight="length")
-            alternative_edges, alternative_length_m = _path_edges(cleaned_graph, alternative_nodes)
+            alternative_nodes = nx.shortest_path(cleaned_graph, start_node, end_node, weight="_routing_cost")
+            alternative_edges, alternative_length_m = _path_edges(cleaned_graph, alternative_nodes, "_routing_cost")
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return _failure(
                 "No alternative road route exists after excluding the selected segment.",
@@ -437,7 +546,8 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
                 original_distance_km,
             )
 
-        if {_edge_identifier_key(value) for value in alternative_edges} == original_keys:
+        route_is_unchanged = {_edge_identifier_key(value) for value in alternative_edges} == original_keys
+        if route_is_unchanged and availability_status == "blocked":
             return _failure(
                 "The calculated path is unchanged; no alternative route was found.",
                 blocked_edge_result,
@@ -465,7 +575,7 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
             point_to_projected.transform,
             LineString(geometry["coordinates"]),
         )
-        if original_metric.hausdorff_distance(alternative_metric) <= 1:
+        if original_metric.hausdorff_distance(alternative_metric) <= 1 and availability_status == "blocked":
             return _failure(
                 "The alternative path geometry matches the original route; no distinct detour was found.",
                 blocked_edge_result,
@@ -476,12 +586,14 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
         alternative_distance_km = alternative_length_m / 1000
         return {
             "success": True,
-            "status": "rerouted",
+            "status": "restricted_route" if route_is_unchanged else "rerouted",
+            "availability_status": availability_status,
             "blocked_edge": blocked_edge_result,
             "blocked_edges": blocked_edges_result,
             "original_distance_km": round(original_distance_km, 3),
             "alternative_distance_km": round(alternative_distance_km, 3),
             "additional_distance_km": round(alternative_distance_km - original_distance_km, 3),
+            "original_geometry": original_geometry,
             "geometry": geometry,
             "failure_reason": None,
         }
@@ -489,7 +601,15 @@ def reroute_graph(graph, origin_point, destination_point, lat=None, lon=None, ed
         return _failure(str(error))
 
 
-def reroute_region(region, origin_point, destination_point, lat=None, lon=None, edge_id=None):
+def reroute_region(
+    region,
+    origin_point,
+    destination_point,
+    lat=None,
+    lon=None,
+    edge_id=None,
+    availability_status="blocked",
+):
     """Load the selected region's graph and run the shared rerouting algorithm."""
     if region not in SUPPORTED_REGIONS:
         return _failure(f"Unknown region '{region}'.")
@@ -499,4 +619,12 @@ def reroute_region(region, origin_point, destination_point, lat=None, lon=None, 
     except (ImportError, OSError, ValueError, SyntaxError, KeyError, TypeError, nx.NetworkXException):
         return _failure(f"Road graph for region '{region}' is missing or malformed.")
 
-    return reroute_graph(graph, origin_point, destination_point, lat, lon, edge_id)
+    return reroute_graph(
+        graph,
+        origin_point,
+        destination_point,
+        lat,
+        lon,
+        edge_id,
+        availability_status,
+    )

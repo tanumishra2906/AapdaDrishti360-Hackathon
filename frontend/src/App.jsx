@@ -48,6 +48,8 @@ export default function App() {
   const [recommendation, setRecommendation] = useState(null);
   const [suitability, setSuitability] = useState(null);
   const [suitabilityError, setSuitabilityError] = useState(null);
+  const [roadConditions, setRoadConditions] = useState([]);
+  const [selectedRoadConditionId, setSelectedRoadConditionId] = useState(null);
 
   useEffect(() => {
     if (activeTab === "rescue" && startDemoOnRescue) {
@@ -93,8 +95,9 @@ export default function App() {
       api.getVillageBoundaries(region).catch(() => null),
       api.getSiteBoundaries(region).catch(() => null),
       api.getRescueCases(region).catch(() => []),
+      api.getRoadConditions(region).catch(() => []),
     ])
-      .then(([catalog, vData, sData, vbData, sbData, rCases]) => {
+      .then(([catalog, vData, sData, vbData, sbData, rCases, conditions]) => {
         if (loadSequence !== regionLoadSequence.current) return;
 
         const availableTypes = catalog?.available_disaster_types || [];
@@ -107,6 +110,8 @@ export default function App() {
         setVillageBoundaries(vbData);
         setSiteBoundaries(sbData);
         setRescueCount(rCases?.length || 0);
+        setRoadConditions(conditions || []);
+        setSelectedRoadConditionId(conditions?.[0]?.detection_id || null);
         setLastSyncTime(new Date().toLocaleTimeString());
       })
       .catch((error) => {
@@ -240,6 +245,44 @@ export default function App() {
     }
   };
 
+  const refreshRoadConditions = useCallback(async (preferredConditionId = null) => {
+    const conditions = await api.getRoadConditions(region).catch(() => []);
+    setRoadConditions(conditions || []);
+    setSelectedRoadConditionId((current) => {
+      const preferred = preferredConditionId || current;
+      return conditions.some((item) => item.detection_id === preferred)
+        ? preferred
+        : conditions[0]?.detection_id || null;
+    });
+    return conditions;
+  }, [region]);
+
+  const handleRoadConditionsChanged = useCallback(async (condition) => {
+    await refreshRoadConditions(condition?.detection_id || null);
+    await refreshRoutesAndRecommendation(selectedVillage);
+  }, [refreshRoadConditions, refreshRoutesAndRecommendation, selectedVillage]);
+
+  const handleRoadConditionLocation = useCallback(async (detectionId, lat, lon) => {
+    const updated = await api.setRoadConditionLocation(region, detectionId, lat, lon);
+    await refreshRoadConditions(updated?.detection_id || detectionId);
+    return updated;
+  }, [region, refreshRoadConditions]);
+
+  const handleRoadConditionStatus = useCallback(async (
+    detectionId,
+    verificationStatus,
+    availabilityStatus,
+  ) => {
+    const updated = await api.updateRoadCondition(
+      region,
+      detectionId,
+      verificationStatus,
+      availabilityStatus,
+    );
+    await refreshRoadConditions(updated?.detection_id || detectionId);
+    return updated;
+  }, [region, refreshRoadConditions]);
+
   const handleSelectVillage = (village) => {
     routeLoadSequence.current += 1;
     setSelectedVillage(village);
@@ -285,6 +328,8 @@ export default function App() {
     setHazardError(null);
     setHazardLoading(false);
     setRescueCount(0);
+    setRoadConditions([]);
+    setSelectedRoadConditionId(null);
     setRegion(nextRegion);
   };
 
@@ -397,6 +442,11 @@ export default function App() {
                     recommendation={recommendation}
                     selectedVillage={selectedVillage}
                     onSelectVillage={handleSelectVillage}
+                    roadConditions={roadConditions}
+                    selectedRoadConditionId={selectedRoadConditionId}
+                    onSelectRoadCondition={setSelectedRoadConditionId}
+                    onSetRoadConditionLocation={handleRoadConditionLocation}
+                    onUpdateRoadCondition={handleRoadConditionStatus}
                   />
                 </ErrorBoundary>
               </div>
@@ -407,8 +457,8 @@ export default function App() {
                   <RouteDrawer
                     region={region}
                     village={selectedVillage}
+                    disasterType={disasterType}
                     villages={villages}
-                    sites={sites}
                     onSelectVillage={handleSelectVillage}
                     routeScores={routeScores}
                     recommendation={recommendation}
@@ -418,7 +468,7 @@ export default function App() {
                     replanEvent={replanEvent}
                     onDismissReplan={() => setReplanEvent(null)}
                     onVerify={handleVerify}
-                    onRerouted={() => refreshRoutesAndRecommendation(selectedVillage)}
+                    onRoadConditionAnalyzed={handleRoadConditionsChanged}
                   />
                 </ErrorBoundary>
               </div>

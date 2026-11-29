@@ -26,6 +26,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from dotenv import load_dotenv
 
 from fastapi import UploadFile, File, Form, status
 from fastapi.staticfiles import StaticFiles
@@ -39,12 +40,17 @@ from regions.rerouting import reroute_region
 
 REGIONS = {"uttarakhand", "odisha"}
 BACKEND_DIR = Path(__file__).resolve().parent
+load_dotenv(BACKEND_DIR / ".env")
 PROJECT_ROOT = BACKEND_DIR.parent
 AI_OUTPUT_DIR = BACKEND_DIR / "ai_outputs"
 AI_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 MAX_AI_UPLOAD_BYTES = 100 * 1024 * 1024
 ALLOWED_AI_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi"}
-AI_DISASTER_TYPES = {"accident", "flood", "earthquake", "fire", "night"}
+ALLOWED_AI_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_AI_MEDIA_EXTENSIONS = ALLOWED_AI_VIDEO_EXTENSIONS | ALLOWED_AI_IMAGE_EXTENSIONS
+AI_PERSON_DETECTION_TYPES = frozenset({"accident", "flood", "earthquake", "fire", "night"})
+AI_ROAD_OBSTRUCTION_TYPE = "road_obstruction"
+AI_DISASTER_TYPES = AI_PERSON_DETECTION_TYPES | {AI_ROAD_OBSTRUCTION_TYPE}
 AI_JOBS = {}
 AI_JOBS_LOCK = threading.Lock()
 AI_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aapda-ai")
@@ -120,47 +126,65 @@ def _convert_video_for_browser(source_path: Path, destination_path: Path):
         raise RuntimeError(f"Could not create browser-playable H.264 video: {detail}")
 
 
-def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_dir: Path,
-                    source_filename: str, base_lat, base_lon, altitude_m, camera_fov_degrees):
+def _process_ai_job(job_id: str, disaster_type: str, raw_media_path: Path, job_dir: Path,
+                    source_filename: str, base_lat, base_lon, altitude_m, camera_fov_degrees,
+                    region: str, corridor_context=None):
     _update_ai_job(job_id, status="processing", stage="Running AI detection")
+    is_image = raw_media_path.suffix.lower() in ALLOWED_AI_IMAGE_EXTENSIONS
+    is_road_obstruction_mode = disaster_type == AI_ROAD_OBSTRUCTION_TYPE
     try:
         import sys
 
         if str(PROJECT_ROOT) not in sys.path:
             sys.path.insert(0, str(PROJECT_ROOT))
-        detector = importlib.import_module("model.detect")
-        intermediate_video = job_dir / "annotated_intermediate.mp4"
-        result = detector.run_detection(
-            str(raw_video_path),
-            output_path=str(intermediate_video),
-            evidence_dir=str(job_dir / "evidence"),
-            disaster_type=disaster_type,
-            headless=True,
-            base_lat=base_lat,
-            base_lon=base_lon,
-            altitude_m=altitude_m,
-            camera_fov_degrees=camera_fov_degrees,
-            job_id=job_id,
-        )
+        processed_video_url = None
+        processed_image_url = None
+        detected_cases = []
+        processing_time_seconds = None
+        model_display_name = "Gemini Road Obstruction Review"
 
-        _update_ai_job(job_id, stage="Building cases")
-        processed_video = job_dir / "processed.mp4"
-        _convert_video_for_browser(intermediate_video, processed_video)
-        intermediate_video.unlink(missing_ok=True)
-        Path(result["rescue_cases_path"]).replace(job_dir / "rescue_cases.json")
-        cases_path = job_dir / "rescue_cases.json"
-        with cases_path.open("r", encoding="utf-8") as cases_file:
-            detected_cases = json.load(cases_file)
-        raw_video_path.unlink(missing_ok=True)
+        if not is_image and disaster_type in AI_PERSON_DETECTION_TYPES:
+            detector = importlib.import_module("model.detect")
+            intermediate_video = job_dir / "annotated_intermediate.mp4"
+            result = detector.run_detection(
+                str(raw_media_path),
+                output_path=str(intermediate_video),
+                evidence_dir=str(job_dir / "evidence"),
+                disaster_type=disaster_type,
+                headless=True,
+                base_lat=base_lat,
+                base_lon=base_lon,
+                altitude_m=altitude_m,
+                camera_fov_degrees=camera_fov_degrees,
+                job_id=job_id,
+            )
+
+            _update_ai_job(job_id, stage="Building rescue cases")
+            processed_video = job_dir / "processed.mp4"
+            _convert_video_for_browser(intermediate_video, processed_video)
+            intermediate_video.unlink(missing_ok=True)
+            Path(result["rescue_cases_path"]).replace(job_dir / "rescue_cases.json")
+            cases_path = job_dir / "rescue_cases.json"
+            with cases_path.open("r", encoding="utf-8") as cases_file:
+                detected_cases = json.load(cases_file)
+            processed_video_url = f"/ai/outputs/{job_id}/processed.mp4"
+            processing_time_seconds = result["processing_time_seconds"]
+            model_display_name = result["model_display_name"]
+        elif not is_image:
+            _update_ai_job(job_id, stage="Preparing road-obstruction video")
+            processed_video = job_dir / "processed.mp4"
+            _convert_video_for_browser(raw_media_path, processed_video)
+            processed_video_url = f"/ai/outputs/{job_id}/processed.mp4"
+        else:
+            processed_image_url = f"/ai/outputs/{job_id}/{raw_media_path.name}"
 
         processed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        processed_video_url = f"/ai/outputs/{job_id}/processed.mp4"
         detected_cases = [
             {
                 **case,
                 "job_id": job_id,
                 "source_filename": case.get("source_filename") or source_filename,
-                "model_display_name": result["model_display_name"],
+                "model_display_name": model_display_name,
                 "analysis_mode": disaster_type,
                 "processed_at": processed_at,
                 "processed_video_url": processed_video_url,
@@ -171,24 +195,67 @@ def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_d
             }
             for case in detected_cases
         ]
-        with cases_path.open("w", encoding="utf-8") as cases_file:
-            json.dump(detected_cases, cases_file, indent=2)
+        if not is_image:
+            with (job_dir / "rescue_cases.json").open("w", encoding="utf-8") as cases_file:
+                json.dump(detected_cases, cases_file, indent=2)
 
-        coordinate_source = (
-            "uploaded_drone_telemetry"
-            if base_lat is not None and base_lon is not None
-            else "simulated_coordinates_near_Rudraprayag"
-        )
+        obstruction_analysis = None
+        detected_obstructions = []
+        road_condition_results = []
+        coordinate_source = "uploaded_drone_telemetry" if base_lat is not None else "unavailable"
+        if is_road_obstruction_mode:
+            _update_ai_job(job_id, stage="Reviewing road access")
+            road_conditions = importlib.import_module("regions.road_conditions")
+            drone_review = importlib.import_module("regions.drone_verify")
+            detection = drone_review.analyze_media(
+                str(raw_media_path),
+                evidence_dir=str(job_dir / "evidence"),
+            )
+            obstruction_analysis = {
+                key: value for key, value in detection.items()
+                if key != "evidence_path"
+            }
+            coordinates = road_conditions.resolve_coordinates(
+                raw_media_path, base_lat, base_lon
+            )
+            coordinate_source = coordinates.get("source") if coordinates else "unavailable"
+            evidence_reference = (
+                f"/ai/outputs/{job_id}/evidence/road_obstruction.jpg"
+                if detection.get("evidence_path") else None
+            )
+            media_reference = processed_image_url or processed_video_url
+            condition = road_conditions.create_condition(
+                region=region,
+                job_id=job_id,
+                source_filename=source_filename,
+                media_reference=media_reference,
+                evidence_reference=evidence_reference,
+                media_hash=road_conditions.media_sha256(raw_media_path),
+                detection=detection,
+                coordinates=coordinates,
+                corridor_context=corridor_context,
+            )
+            road_condition_results.append(condition)
+            if detection.get("obstruction_detected"):
+                detected_obstructions.append(condition)
+
         _update_ai_job(
             job_id,
             status="completed",
             stage="Completed",
             source_filename=source_filename,
             processed_at=processed_at,
-            model_display_name=result["model_display_name"],
+            region=region,
+            media_type="image" if is_image else "video",
+            model_display_name=model_display_name,
             processed_video_url=processed_video_url,
+            processed_image_url=processed_image_url,
             detected_cases=detected_cases,
-            processing_time_seconds=result["processing_time_seconds"],
+            obstruction_analysis=obstruction_analysis,
+            detected_obstructions=detected_obstructions,
+            road_condition_results=road_condition_results,
+            corridor_context=corridor_context,
+            processing_time_seconds=processing_time_seconds,
             coordinate_source=coordinate_source,
         )
     except Exception as exc:
@@ -196,23 +263,64 @@ def _process_ai_job(job_id: str, disaster_type: str, raw_video_path: Path, job_d
         shutil.rmtree(job_dir, ignore_errors=True)
         _update_ai_job(job_id, status="failed", stage="Failed", error=str(exc))
     finally:
-        raw_video_path.unlink(missing_ok=True)
+        if not is_image:
+            raw_media_path.unlink(missing_ok=True)
 
 
 @app.post("/ai/jobs", status_code=status.HTTP_202_ACCEPTED)
 async def create_ai_job(
     video: UploadFile = File(...),
     disaster_type: str = Form(...),
+    region: str = Form("uttarakhand"),
     base_lat: Optional[float] = Form(None),
     base_lon: Optional[float] = Form(None),
     altitude_m: Optional[float] = Form(None),
     camera_fov_degrees: Optional[float] = Form(None),
+    corridor_village: Optional[str] = Form(None),
+    corridor_site: Optional[str] = Form(None),
+    corridor_id: Optional[str] = Form(None),
+    route_disaster_type: Optional[str] = Form(None),
 ):
     extension = Path(video.filename or "").suffix.lower()
-    if extension not in ALLOWED_AI_VIDEO_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="Upload an MP4, MOV, or AVI video.")
+    if extension not in ALLOWED_AI_MEDIA_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Upload a JPG, JPEG, PNG, WEBP, MP4, MOV, or AVI file.")
+    if region not in REGIONS:
+        raise HTTPException(status_code=422, detail=f"region must be one of {sorted(REGIONS)}.")
     if disaster_type not in AI_DISASTER_TYPES:
         raise HTTPException(status_code=422, detail=f"disaster_type must be one of {sorted(AI_DISASTER_TYPES)}.")
+    is_road_obstruction_mode = disaster_type == AI_ROAD_OBSTRUCTION_TYPE
+    if extension in ALLOWED_AI_IMAGE_EXTENSIONS and not is_road_obstruction_mode:
+        raise HTTPException(status_code=415, detail="Person-detection analysis modes require an MP4, MOV, or AVI video.")
+    corridor_context = None
+    if is_road_obstruction_mode:
+        if not corridor_village or not corridor_site:
+            raise HTTPException(
+                status_code=422,
+                detail="Road-obstruction analysis requires corridor_village and corridor_site.",
+            )
+        corridor_village = corridor_village.strip()
+        corridor_site = corridor_site.strip()
+        villages_gdf = gpd.read_file(_require_file(region, "villages.geojson"))
+        sites_gdf = gpd.read_file(_require_file(region, "relocation_sites.geojson"))
+        if corridor_village not in set(villages_gdf["name"]):
+            raise HTTPException(status_code=422, detail=f"Unknown corridor village '{corridor_village}'.")
+        if corridor_site not in set(sites_gdf["name"]):
+            raise HTTPException(status_code=422, detail=f"Unknown corridor site '{corridor_site}'.")
+        if route_disaster_type:
+            hazards_gdf = gpd.read_file(_require_file(region, "hazard_zones.geojson"))
+            try:
+                filter_hazards(hazards_gdf, route_disaster_type)
+            except HazardLayerUnavailable as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        expected_corridor_id = f"{region}:{corridor_village}:{corridor_site}"
+        if corridor_id and corridor_id != expected_corridor_id:
+            raise HTTPException(status_code=422, detail="corridor_id does not match the selected region, village, and site.")
+        corridor_context = {
+            "corridor_id": expected_corridor_id,
+            "village": corridor_village,
+            "site": corridor_site,
+            "disaster_type": route_disaster_type,
+        }
     if (base_lat is None) != (base_lon is None):
         raise HTTPException(status_code=422, detail="base_lat and base_lon must be provided together.")
     if any(value is not None and not math.isfinite(value) for value in (base_lat, base_lon, altitude_m, camera_fov_degrees)):
@@ -229,21 +337,21 @@ async def create_ai_job(
     job_id = uuid.uuid4().hex
     job_dir = AI_OUTPUT_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=False)
-    raw_video_path = job_dir / f"upload{extension}"
+    raw_media_path = job_dir / f"upload{extension}"
     source_filename = Path((video.filename or "recording").replace("\\", "/")).name
     total_bytes = 0
     try:
-        with raw_video_path.open("wb") as upload_file:
+        with raw_media_path.open("wb") as upload_file:
             while True:
                 chunk = await video.read(1024 * 1024)
                 if not chunk:
                     break
                 total_bytes += len(chunk)
                 if total_bytes > MAX_AI_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Video exceeds the 100-MB upload limit.")
+                    raise HTTPException(status_code=413, detail="Media exceeds the 100-MB upload limit.")
                 upload_file.write(chunk)
         if total_bytes == 0:
-            raise HTTPException(status_code=400, detail="The uploaded video is empty.")
+            raise HTTPException(status_code=400, detail="The uploaded media file is empty.")
     except Exception:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
@@ -253,23 +361,27 @@ async def create_ai_job(
     with AI_JOBS_LOCK:
         AI_JOBS[job_id] = {
             "job_id": job_id,
+            "region": region,
             "disaster_type": disaster_type,
             "source_filename": source_filename,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "status": "queued",
             "stage": "Queued",
+            "corridor_context": corridor_context,
         }
     AI_EXECUTOR.submit(
         _process_ai_job,
         job_id,
         disaster_type,
-        raw_video_path,
+        raw_media_path,
         job_dir,
         source_filename,
         base_lat,
         base_lon,
         altitude_m,
         camera_fov_degrees,
+        region,
+        corridor_context,
     )
     return {"job_id": job_id, "status": "queued"}
 
@@ -423,6 +535,18 @@ class BlockPointRequest(BaseModel):
     source: str = "manual"  # "manual" | "drone_ai"
 
 
+class RoadConditionLocationRequest(BaseModel):
+    lat: float
+    lon: float
+    selected_by: str = "Field Operator"
+
+
+class RoadConditionStatusRequest(BaseModel):
+    verification_status: str
+    availability_status: Optional[str] = None
+    updated_by: str = "Field Operator"
+
+
 # ---------- Endpoints ----------
 
 @app.get("/{region}/villages", response_model=list[Village])
@@ -458,6 +582,56 @@ def get_sites(region: str):
     path = _require_file(region, "relocation_sites.geojson")
     gdf = gpd.read_file(path)
     return gdf.to_dict(orient="records")
+
+
+@app.get("/{region}/road-conditions")
+def get_road_conditions(region: str, active_only: bool = True):
+    get_proc(region)
+    road_conditions = importlib.import_module("regions.road_conditions")
+    try:
+        return road_conditions.list_conditions(region, active_only=active_only)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/{region}/road-conditions/{detection_id}/location")
+def set_road_condition_location(region: str, detection_id: str, req: RoadConditionLocationRequest):
+    get_proc(region)
+    if not math.isfinite(req.lat) or not -90 <= req.lat <= 90:
+        raise HTTPException(status_code=422, detail="lat must be a finite value between -90 and 90.")
+    if not math.isfinite(req.lon) or not -180 <= req.lon <= 180:
+        raise HTTPException(status_code=422, detail="lon must be a finite value between -180 and 180.")
+    road_conditions = importlib.import_module("regions.road_conditions")
+    try:
+        condition = road_conditions.set_condition_location(
+            region, detection_id, req.lat, req.lon, req.selected_by
+        )
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if condition is None:
+        raise HTTPException(status_code=404, detail="Road-condition detection not found.")
+    return condition
+
+
+@app.patch("/{region}/road-conditions/{detection_id}")
+def update_road_condition(region: str, detection_id: str, req: RoadConditionStatusRequest):
+    get_proc(region)
+    road_conditions = importlib.import_module("regions.road_conditions")
+    try:
+        condition = road_conditions.update_condition(
+            region,
+            detection_id,
+            req.verification_status,
+            req.availability_status,
+            req.updated_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if condition is None:
+        raise HTTPException(status_code=404, detail="Road-condition detection not found.")
+    return condition
 
 
 @app.get("/{region}/suitability/{village}", response_model=list[SiteSuitability])

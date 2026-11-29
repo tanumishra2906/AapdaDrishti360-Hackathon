@@ -16,3 +16,4 @@ lap
 imageio-ffmpeg
 google-genai
 requests
+Pillow
