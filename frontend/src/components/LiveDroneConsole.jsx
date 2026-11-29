@@ -133,9 +133,16 @@ function formatTimestamp(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
-export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatched, onCasesProcessed, onReviewsChanged, onMissionsChanged }) {
+export default function LiveDroneConsole({
+  region = "uttarakhand",
+  initialMode = "upload",
+  onCaseDispatched,
+  onCasesProcessed,
+  onReviewsChanged,
+  onMissionsChanged,
+}) {
   const initialFeedList = DEMO_FEEDS[region] || DEMO_FEEDS.uttarakhand;
-  const [consoleMode, setConsoleMode] = useState("upload");
+  const [consoleMode, setConsoleMode] = useState(initialMode === "demo" ? "demo" : "upload");
   const [disasterType, setDisasterType] = useState("flood");
   const [baseLat, setBaseLat] = useState("");
   const [baseLon, setBaseLon] = useState("");

@@ -134,7 +134,7 @@ function MetricTile({ label, value }) {
   );
 }
 
-export default function RescuePanel({ region }) {
+export default function RescuePanel({ region, initialConsoleMode = "upload" }) {
   const [subView, setSubView] = useState("drone");
   const [casesByRegion, setCasesByRegion] = useState({});
   const [loadedRegions, setLoadedRegions] = useState({});
@@ -911,6 +911,7 @@ export default function RescuePanel({ region }) {
         <LiveDroneConsole
           key={region}
           region={region}
+          initialMode={initialConsoleMode}
           onCasesProcessed={handleCasesProcessed}
           onReviewsChanged={handleReviewsChanged}
           onCaseDispatched={handleCaseDispatched}

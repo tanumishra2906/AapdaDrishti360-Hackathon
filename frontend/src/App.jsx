@@ -31,6 +31,7 @@ const REGIONS = [
 export default function App() {
   const [region, setRegion] = useState("uttarakhand");
   const [activeTab, setActiveTab] = useState("overview");
+  const [startDemoOnRescue, setStartDemoOnRescue] = useState(false);
   const [villages, setVillages] = useState([]);
   const [sites, setSites] = useState([]);
   const [hazardZones, setHazardZones] = useState(null);
@@ -47,6 +48,12 @@ export default function App() {
   const [recommendation, setRecommendation] = useState(null);
   const [suitability, setSuitability] = useState(null);
   const [suitabilityError, setSuitabilityError] = useState(null);
+
+  useEffect(() => {
+    if (activeTab === "rescue" && startDemoOnRescue) {
+      setStartDemoOnRescue(false);
+    }
+  }, [activeTab, startDemoOnRescue]);
 
   // Live status & ops telemetry
   const [isConnected, setIsConnected] = useState(false);
@@ -293,6 +300,10 @@ export default function App() {
       }
     : null;
   const totalPopAtRisk = villages.reduce((acc, v) => acc + (v.population || 0), 0);
+  const handleOpenDemo = () => {
+    setStartDemoOnRescue(true);
+    setActiveTab("rescue");
+  };
 
   return (
     <AppShell
@@ -314,7 +325,14 @@ export default function App() {
         }}
       >
         {activeTab === "overview" && (
-          <OverviewPage onOpenMap={() => setActiveTab("map")} onOpenFootage={() => setActiveTab("rescue")} />
+          <OverviewPage
+            isConnected={isConnected}
+            onOpenMap={() => setActiveTab("map")}
+            onOpenFootage={() => setActiveTab("rescue")}
+            onOpenPredictor={() => setActiveTab("predictor")}
+            onOpenAnalytics={() => setActiveTab("matrix")}
+            onOpenDemo={handleOpenDemo}
+          />
         )}
         {/* VIEW 01: TACTICAL RELOCATION MAP */}
         {activeTab === "map" && (
@@ -423,16 +441,36 @@ export default function App() {
               </p>
             </div>
             <ErrorBoundary>
-              <RescuePanel key={region} region={region} />
+              <RescuePanel
+                key={region}
+                region={region}
+                initialConsoleMode={startDemoOnRescue ? "demo" : "upload"}
+              />
             </ErrorBoundary>
           </div>
         )}
 
         {/* VIEW 03: DISASTER PREDICTOR & SPHERE INVENTORY LOGISTICS */}
         {activeTab === "predictor" && (
-          <div style={{ maxWidth: "1440px", margin: "0 auto", width: "100%" }}>
+          <div style={{ maxWidth: "1680px", margin: "0 auto", width: "100%" }}>
             <ErrorBoundary>
-              <DisasterPredictor region={region} villages={villages} sites={sites} />
+              <DisasterPredictor
+                region={region}
+                villages={villages}
+                sites={sites}
+                hazardZones={hazardZones}
+                disasterType={disasterType}
+                disasterLabel={selectedDisasterMeta?.label}
+                hazardLoading={hazardLoading}
+                hazardUnavailableMessage={hazardError}
+                villageBoundaries={villageBoundaries}
+                siteBoundaries={siteBoundaries}
+                routeGeometry={routeGeometry}
+                routeScores={routeScores}
+                recommendation={recommendation}
+                selectedVillage={selectedVillage}
+                onSelectVillage={handleSelectVillage}
+              />
             </ErrorBoundary>
           </div>
         )}
