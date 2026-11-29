@@ -26,6 +26,7 @@ __pycache__/
 *.py[cod]
 *.pyo
 backend/ai_outputs/
+backend/runtime/
 
 venv/
 .venv/

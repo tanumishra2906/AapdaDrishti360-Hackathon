@@ -1,12 +1,15 @@
 // src/App.jsx
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { api } from "./api/client";
+import { NO_VERIFIED_HAZARD_LAYER_MESSAGE } from "./disasterTypes";
 import MapView from "./components/MapView";
 import RouteDrawer from "./components/RouteDrawer";
 import RescuePanel from "./components/RescuePanel";
 import DisasterPredictor from "./components/DisasterPredictor";
-import ProvenanceBadge from "./components/ProvenanceBadge";
+import DisasterTypeSelector from "./components/DisasterTypeSelector";
 import ErrorBoundary from "./components/ErrorBoundary";
+import AppShell from "./components/AppShell";
+import OverviewPage from "./components/OverviewPage";
 import "./theme.css";
 
 
@@ -27,10 +30,15 @@ const REGIONS = [
 
 export default function App() {
   const [region, setRegion] = useState("uttarakhand");
-  const [activeTab, setActiveTab] = useState("map"); // "map" | "rescue" | "matrix"
+  const [activeTab, setActiveTab] = useState("overview");
+  const [startDemoOnRescue, setStartDemoOnRescue] = useState(false);
   const [villages, setVillages] = useState([]);
   const [sites, setSites] = useState([]);
   const [hazardZones, setHazardZones] = useState(null);
+  const [disasterTypes, setDisasterTypes] = useState([]);
+  const [disasterType, setDisasterType] = useState(null);
+  const [hazardLoading, setHazardLoading] = useState(false);
+  const [hazardError, setHazardError] = useState(null);
   const [villageBoundaries, setVillageBoundaries] = useState(null);
   const [siteBoundaries, setSiteBoundaries] = useState(null);
   const [selectedVillage, setSelectedVillage] = useState(null);
@@ -40,12 +48,22 @@ export default function App() {
   const [recommendation, setRecommendation] = useState(null);
   const [suitability, setSuitability] = useState(null);
   const [suitabilityError, setSuitabilityError] = useState(null);
+  const [roadConditions, setRoadConditions] = useState([]);
+  const [selectedRoadConditionId, setSelectedRoadConditionId] = useState(null);
+
+  useEffect(() => {
+    if (activeTab === "rescue" && startDemoOnRescue) {
+      setStartDemoOnRescue(false);
+    }
+  }, [activeTab, startDemoOnRescue]);
 
   // Live status & ops telemetry
   const [isConnected, setIsConnected] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState(new Date().toLocaleTimeString());
   const [rescueCount, setRescueCount] = useState(0);
   const [replanEvent, setReplanEvent] = useState(null);
+  const regionLoadSequence = useRef(0);
+  const routeLoadSequence = useRef(0);
 
   // Live health ping to FastAPI
   useEffect(() => {
@@ -67,78 +85,132 @@ export default function App() {
     };
   }, []);
 
-  // Load all region base data
-  const loadRegionData = useCallback(async (currentRegion) => {
-    try {
-      setSelectedVillage(null);
-      setRouteGeometry(null);
-      setRouteScores(null);
-      setRecommendation(null);
-      setSuitability(null);
-      setReplanEvent(null);
-
-      const [vData, sData, hData, vbData, sbData, rCases] = await Promise.all([
-        api.getVillages(currentRegion).catch(() => []),
-        api.getSites(currentRegion).catch(() => []),
-        api.getRedZones(currentRegion).catch(() => null),
-        api.getVillageBoundaries(currentRegion).catch(() => null),
-        api.getSiteBoundaries(currentRegion).catch(() => null),
-        api.getRescueCases(currentRegion).catch(() => []),
-      ]);
-
-      setVillages(vData || []);
-      setSites(sData || []);
-      setHazardZones(hData);
-      setVillageBoundaries(vbData);
-      setSiteBoundaries(sbData);
-      setRescueCount(rCases?.length || 0);
-      setLastSyncTime(new Date().toLocaleTimeString());
-    } catch (e) {
-      console.error("Failed to load region data:", e);
-    }
-  }, []);
-
+  // Load all region base data. State is updated only after the requests settle.
   useEffect(() => {
-    loadRegionData(region);
-  }, [region, loadRegionData]);
+    const loadSequence = ++regionLoadSequence.current;
+    Promise.all([
+      api.getDisasterTypes(region),
+      api.getVillages(region).catch(() => []),
+      api.getSites(region).catch(() => []),
+      api.getVillageBoundaries(region).catch(() => null),
+      api.getSiteBoundaries(region).catch(() => null),
+      api.getRescueCases(region).catch(() => []),
+      api.getRoadConditions(region).catch(() => []),
+    ])
+      .then(([catalog, vData, sData, vbData, sbData, rCases, conditions]) => {
+        if (loadSequence !== regionLoadSequence.current) return;
+
+        const availableTypes = catalog?.available_disaster_types || [];
+        const defaultType = catalog?.default_disaster_type || availableTypes[0]?.value || null;
+        setVillages(vData || []);
+        setSites(sData || []);
+        setDisasterTypes(availableTypes);
+        setDisasterType(defaultType);
+        setHazardLoading(Boolean(defaultType));
+        setVillageBoundaries(vbData);
+        setSiteBoundaries(sbData);
+        setRescueCount(rCases?.length || 0);
+        setRoadConditions(conditions || []);
+        setSelectedRoadConditionId(conditions?.[0]?.detection_id || null);
+        setLastSyncTime(new Date().toLocaleTimeString());
+      })
+      .catch((error) => {
+        if (loadSequence !== regionLoadSequence.current) return;
+        console.error("Failed to load region data:", error);
+        setDisasterTypes([]);
+        setDisasterType(null);
+        setHazardError(NO_VERIFIED_HAZARD_LAYER_MESSAGE);
+      });
+  }, [region]);
+
+  // Load only the selected verified hazard layer. Stale responses are ignored.
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!disasterType) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    api.getRedZones(region, disasterType)
+      .then((data) => {
+        if (cancelled) return;
+        setHazardZones(data);
+        setHazardError(
+          data?.features?.length ? null : NO_VERIFIED_HAZARD_LAYER_MESSAGE,
+        );
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error("Failed to load selected hazard layer:", error);
+        setHazardZones(null);
+        setHazardError(NO_VERIFIED_HAZARD_LAYER_MESSAGE);
+      })
+      .finally(() => {
+        if (!cancelled) setHazardLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [region, disasterType]);
 
   // Refresh routes, geometry, and recommendation
   const refreshRoutesAndRecommendation = useCallback(async (currentVillage) => {
-    if (!currentVillage) {
-      setRouteGeometry(null);
-      setRouteScores(null);
-      setRecommendation(null);
-      return;
-    }
-    setRouteError(null);
+    const loadSequence = ++routeLoadSequence.current;
+    if (!currentVillage) return;
     try {
       const [geom, scores, rec] = await Promise.all([
         api.getRouteGeometry(region, currentVillage).catch(() => null),
-        api.getRoutes(region, currentVillage),
-        api.getRecommendation(region, currentVillage).catch(() => null),
+        api.getRoutes(region, currentVillage, disasterType),
+        api.getRecommendation(region, currentVillage, disasterType).catch(() => null),
       ]);
+      if (loadSequence !== routeLoadSequence.current) return;
       setRouteGeometry(geom);
       setRouteScores(scores);
       setRecommendation(rec);
     } catch (e) {
+      if (loadSequence !== routeLoadSequence.current) return;
       setRouteError(e.message);
       setRouteGeometry(null);
       setRouteScores(null);
       setRecommendation(null);
     }
-  }, [region]);
+  }, [region, disasterType]);
 
   useEffect(() => {
-    refreshRoutesAndRecommendation(selectedVillage);
-  }, [selectedVillage, refreshRoutesAndRecommendation]);
+    if (!selectedVillage) return undefined;
+    const loadSequence = ++routeLoadSequence.current;
+    let cancelled = false;
+
+    Promise.all([
+      api.getRouteGeometry(region, selectedVillage).catch(() => null),
+      api.getRoutes(region, selectedVillage, disasterType),
+      api.getRecommendation(region, selectedVillage, disasterType).catch(() => null),
+    ])
+      .then(([geom, scores, rec]) => {
+        if (cancelled || loadSequence !== routeLoadSequence.current) return;
+        setRouteGeometry(geom);
+        setRouteScores(scores);
+        setRecommendation(rec);
+      })
+      .catch((error) => {
+        if (cancelled || loadSequence !== routeLoadSequence.current) return;
+        setRouteError(error.message);
+        setRouteGeometry(null);
+        setRouteScores(null);
+        setRecommendation(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedVillage, region, disasterType]);
 
   // Load suitability
   useEffect(() => {
-    if (!selectedVillage) {
-      setSuitability(null);
-      return;
-    }
-    setSuitabilityError(null);
+    if (!selectedVillage) return;
     api.getSuitability(region, selectedVillage)
       .then(setSuitability)
       .catch((e) => {
@@ -154,8 +226,8 @@ export default function App() {
       await api.setVerification(region, selectedVillage, site, status, "Verified via AapdaDrishti Console");
       
       const [newScores, newRec] = await Promise.all([
-        api.getRoutes(region, selectedVillage),
-        api.getRecommendation(region, selectedVillage).catch(() => null),
+        api.getRoutes(region, selectedVillage, disasterType),
+        api.getRecommendation(region, selectedVillage, disasterType).catch(() => null),
       ]);
       setRouteScores(newScores);
       setRecommendation(newRec);
@@ -173,216 +245,161 @@ export default function App() {
     }
   };
 
+  const refreshRoadConditions = useCallback(async (preferredConditionId = null) => {
+    const conditions = await api.getRoadConditions(region).catch(() => []);
+    setRoadConditions(conditions || []);
+    setSelectedRoadConditionId((current) => {
+      const preferred = preferredConditionId || current;
+      return conditions.some((item) => item.detection_id === preferred)
+        ? preferred
+        : conditions[0]?.detection_id || null;
+    });
+    return conditions;
+  }, [region]);
+
+  const handleRoadConditionsChanged = useCallback(async (condition) => {
+    await refreshRoadConditions(condition?.detection_id || null);
+    await refreshRoutesAndRecommendation(selectedVillage);
+  }, [refreshRoadConditions, refreshRoutesAndRecommendation, selectedVillage]);
+
+  const handleRoadConditionLocation = useCallback(async (detectionId, lat, lon) => {
+    const updated = await api.setRoadConditionLocation(region, detectionId, lat, lon);
+    await refreshRoadConditions(updated?.detection_id || detectionId);
+    return updated;
+  }, [region, refreshRoadConditions]);
+
+  const handleRoadConditionStatus = useCallback(async (
+    detectionId,
+    verificationStatus,
+    availabilityStatus,
+  ) => {
+    const updated = await api.updateRoadCondition(
+      region,
+      detectionId,
+      verificationStatus,
+      availabilityStatus,
+    );
+    await refreshRoadConditions(updated?.detection_id || detectionId);
+    return updated;
+  }, [region, refreshRoadConditions]);
+
+  const handleSelectVillage = (village) => {
+    routeLoadSequence.current += 1;
+    setSelectedVillage(village);
+    setRouteGeometry(null);
+    setRouteScores(null);
+    setRecommendation(null);
+    setRouteError(null);
+    setSuitability(null);
+    setSuitabilityError(null);
+  };
+
+  const handleDisasterTypeChange = (nextDisasterType) => {
+    routeLoadSequence.current += 1;
+    setDisasterType(nextDisasterType);
+    setHazardZones(null);
+    setHazardError(null);
+    setHazardLoading(true);
+    setRouteScores(null);
+    setRecommendation(null);
+    setRouteError(null);
+    setReplanEvent(null);
+  };
+
+  const handleRegionChange = (nextRegion) => {
+    if (nextRegion === region) return;
+    regionLoadSequence.current += 1;
+    routeLoadSequence.current += 1;
+    setSelectedVillage(null);
+    setVillages([]);
+    setSites([]);
+    setVillageBoundaries(null);
+    setSiteBoundaries(null);
+    setRouteGeometry(null);
+    setRouteScores(null);
+    setRecommendation(null);
+    setRouteError(null);
+    setSuitability(null);
+    setSuitabilityError(null);
+    setReplanEvent(null);
+    setDisasterTypes([]);
+    setDisasterType(null);
+    setHazardZones(null);
+    setHazardError(null);
+    setHazardLoading(false);
+    setRescueCount(0);
+    setRoadConditions([]);
+    setSelectedRoadConditionId(null);
+    setRegion(nextRegion);
+  };
+
   const currentRegionMeta = REGIONS.find((r) => r.value === region) || REGIONS[0];
-  const redZoneVillages = villages.filter((v) => v.red_zone_level === "Red Zone");
+  const selectedDisasterMeta = disasterTypes.find((item) => item.value === disasterType) || null;
+  const incidentContext = selectedDisasterMeta
+    ? {
+        region: currentRegionMeta.label,
+        disasterType: selectedDisasterMeta.label,
+        dataset: selectedDisasterMeta.dataset,
+        lastUpdated: selectedDisasterMeta.last_updated,
+        status: selectedDisasterMeta.status,
+      }
+    : null;
   const totalPopAtRisk = villages.reduce((acc, v) => acc + (v.population || 0), 0);
+  const handleOpenDemo = () => {
+    setStartDemoOnRescue(true);
+    setActiveTab("rescue");
+  };
 
   return (
-    <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--bg)", overflow: "hidden" }}>
-      {/* 1. FIXED TOP HEADER (Announcement + Navbar) */}
-      <header style={{ flexShrink: 0, zIndex: 100 }}>
-        {/* Top Announcement Strip */}
-        <div
-          style={{
-            background: "#0F172A",
-            color: "#E2E8F0",
-            padding: "5px 20px",
-            fontSize: "0.74rem",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-            fontFamily: "var(--font-mono)",
-            borderBottom: "1px solid #1E293B",
-          }}
-        >
-          
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <span style={{ color: "#475569" }}>|</span>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span
-                style={{
-                  width: "8px",
-                  height: "8px",
-                  borderRadius: "50%",
-                  background: isConnected ? "#10B981" : "#EF4444",
-                  boxShadow: isConnected ? "0 0 8px #10B981" : "0 0 8px #EF4444",
-                  display: "inline-block",
-                }}
-              />
-              <span style={{ color: isConnected ? "#34D399" : "#FCA5A5", fontWeight: 700 }}>
-                {isConnected ? "🟢 Live Backend Connected (:8000)" : "🔴 Backend Offline (Cache Active) _____ [ Reconnecting to server cold start can take up to 40s ]"}
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <span>Sync: {lastSyncTime}</span>
-            <ProvenanceBadge source="Census 2011 + OSM Road Network" type="verified" />
-          </div>
-        </div>
-
-        {/* Main Light Enterprise Navbar */}
-        <nav
-          style={{
-            background: "#FFFFFF",
-            borderBottom: "1px solid var(--border)",
-            padding: "8px 20px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
-            flexWrap: "wrap",
-            gap: "10px",
-          }}
-        >
-          {/* Brand Logo */}
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div
-              style={{
-                width: "32px",
-                height: "32px",
-                borderRadius: "8px",
-                background: "#0F172A",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                border: "1px solid #334155",
-              }}
-            >
-              <span style={{ fontSize: "1.1rem", color: "#00E5FF" }}>⬡</span>
-            </div>
-            <div>
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <span style={{ fontFamily: "var(--font-display)", fontSize: "1.2rem", fontWeight: 700, color: "var(--text-headline)", letterSpacing: "-0.01em" }}>
-                  AapdaDrishti <span style={{ color: "var(--accent-blue)" }}>360</span>
-                </span>
-                <span style={{ fontSize: "0.62rem", fontWeight: 700, fontFamily: "var(--font-mono)", padding: "1px 6px", borderRadius: "10px", background: "var(--bg-tertiary)", color: "var(--accent-blue)", border: "1px solid rgba(2, 132, 199, 0.3)" }}>
-                  AI RESCUE OS
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* View Mode Switcher */}
-          <div style={{ display: "flex", alignItems: "center", gap: "4px", background: "var(--bg-secondary)", padding: "3px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-            <button
-              onClick={() => setActiveTab("map")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "map" ? "#0F172A" : "transparent",
-                color: activeTab === "map" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "map" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              🗺️ Tactical Relocation Map
-            </button>
-            <button
-              onClick={() => setActiveTab("rescue")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "rescue" ? "#0F172A" : "transparent",
-                color: activeTab === "rescue" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "rescue" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
-              🎥 Recorded Footage Review
-              {rescueCount > 0 && (
-                <span className="mono" style={{ background: "var(--red-zone)", color: "#FFF", fontSize: "0.65rem", padding: "1px 5px", borderRadius: "8px", fontWeight: 700 }}>
-                  {rescueCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("predictor")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "predictor" ? "#0F172A" : "transparent",
-                color: activeTab === "predictor" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "predictor" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              🔮 Disaster Predictor
-            </button>
-            <button
-              onClick={() => setActiveTab("matrix")}
-              style={{
-                padding: "6px 14px",
-                borderRadius: "var(--radius-sm)",
-                border: "none",
-                background: activeTab === "matrix" ? "#0F172A" : "transparent",
-                color: activeTab === "matrix" ? "#FFFFFF" : "var(--text-headline)",
-                fontWeight: activeTab === "matrix" ? 700 : 500,
-                fontSize: "0.8rem",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              📊 Logic & Provenance
-            </button>
-          </div>
-
-
-          {/* Region Switcher Pills */}
-          <div style={{ display: "flex", alignItems: "center", gap: "4px", background: "var(--bg-secondary)", padding: "3px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-            {REGIONS.map((r) => (
-              <button
-                key={r.value}
-                onClick={() => setRegion(r.value)}
-                style={{
-                  padding: "5px 12px",
-                  borderRadius: "var(--radius-sm)",
-                  border: "none",
-                  background: region === r.value ? "#FFFFFF" : "transparent",
-                  color: region === r.value ? "var(--text-headline)" : "var(--text-secondary)",
-                  fontWeight: region === r.value ? 700 : 500,
-                  fontSize: "0.78rem",
-                  cursor: "pointer",
-                  boxShadow: region === r.value ? "var(--shadow-sm)" : "none",
-                  transition: "all 0.15s ease",
-                }}
-              >
-                {r.icon} {r.label}
-              </button>
-            ))}
-          </div>
-        </nav>
-      </header>
-
-      {/* 2. MIDDLE CONTENT AREA (Flex 1, Fits exact viewport remaining height) */}
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: activeTab === "map" ? "hidden" : "auto", padding: activeTab === "map" ? "10px 18px" : "18px 24px" }}>
+    <AppShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      regions={REGIONS}
+      region={region}
+      onRegionChange={handleRegionChange}
+      isConnected={isConnected}
+      lastSyncTime={lastSyncTime}
+    >
+      <main
+        className={`app-main${activeTab === "map" ? " app-main--map" : ""}`}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          overflow: activeTab === "map" ? "hidden" : "auto",
+          padding: activeTab === "overview" ? 0 : activeTab === "map" ? "10px 18px" : "18px 24px",
+        }}
+      >
+        {activeTab === "overview" && (
+          <OverviewPage
+            isConnected={isConnected}
+            onOpenMap={() => setActiveTab("map")}
+            onOpenFootage={() => setActiveTab("rescue")}
+            onOpenPredictor={() => setActiveTab("predictor")}
+            onOpenAnalytics={() => setActiveTab("matrix")}
+            onOpenDemo={handleOpenDemo}
+          />
+        )}
         {/* VIEW 01: TACTICAL RELOCATION MAP */}
         {activeTab === "map" && (
           <div style={{ height: "100%", display: "flex", flexDirection: "column", gap: "10px", minHeight: 0 }}>
             {/* Top Compact KPI Ribbon */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", flexShrink: 0 }}>
-              <div style={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-                <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
-                  {currentRegionMeta.label} Evacuation Corridors
-                </h2>
-                <span style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
-                  {currentRegionMeta.district}
-                </span>
+              <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap", minWidth: 0 }}>
+                <div style={{ minWidth: "220px" }}>
+                  <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.25rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
+                    {currentRegionMeta.label} Evacuation Corridors
+                  </h2>
+                  <span style={{ fontSize: "0.72rem", color: "var(--text-secondary)" }}>
+                    {currentRegionMeta.district}
+                  </span>
+                </div>
+                <DisasterTypeSelector
+                  options={disasterTypes}
+                  value={disasterType || ""}
+                  onChange={handleDisasterTypeChange}
+                  context={incidentContext}
+                  disabled={disasterTypes.length === 0}
+                />
               </div>
 
               {/* 4 Mini KPI Readouts */}
@@ -414,13 +431,22 @@ export default function App() {
                     villages={villages}
                     sites={sites}
                     hazardZones={hazardZones}
+                    disasterType={disasterType}
+                    disasterLabel={selectedDisasterMeta?.label}
+                    hazardLoading={hazardLoading}
+                    hazardUnavailableMessage={hazardError}
                     villageBoundaries={villageBoundaries}
                     siteBoundaries={siteBoundaries}
                     routeGeometry={routeGeometry}
                     routeScores={routeScores}
                     recommendation={recommendation}
                     selectedVillage={selectedVillage}
-                    onSelectVillage={setSelectedVillage}
+                    onSelectVillage={handleSelectVillage}
+                    roadConditions={roadConditions}
+                    selectedRoadConditionId={selectedRoadConditionId}
+                    onSelectRoadCondition={setSelectedRoadConditionId}
+                    onSetRoadConditionLocation={handleRoadConditionLocation}
+                    onUpdateRoadCondition={handleRoadConditionStatus}
                   />
                 </ErrorBoundary>
               </div>
@@ -431,9 +457,9 @@ export default function App() {
                   <RouteDrawer
                     region={region}
                     village={selectedVillage}
+                    disasterType={disasterType}
                     villages={villages}
-                    sites={sites}
-                    onSelectVillage={setSelectedVillage}
+                    onSelectVillage={handleSelectVillage}
                     routeScores={routeScores}
                     recommendation={recommendation}
                     suitability={suitability}
@@ -442,7 +468,7 @@ export default function App() {
                     replanEvent={replanEvent}
                     onDismissReplan={() => setReplanEvent(null)}
                     onVerify={handleVerify}
-                    onRerouted={() => refreshRoutesAndRecommendation(selectedVillage)}
+                    onRoadConditionAnalyzed={handleRoadConditionsChanged}
                   />
                 </ErrorBoundary>
               </div>
@@ -465,16 +491,36 @@ export default function App() {
               </p>
             </div>
             <ErrorBoundary>
-              <RescuePanel key={region} region={region} />
+              <RescuePanel
+                key={region}
+                region={region}
+                initialConsoleMode={startDemoOnRescue ? "demo" : "upload"}
+              />
             </ErrorBoundary>
           </div>
         )}
 
         {/* VIEW 03: DISASTER PREDICTOR & SPHERE INVENTORY LOGISTICS */}
         {activeTab === "predictor" && (
-          <div style={{ maxWidth: "1440px", margin: "0 auto", width: "100%" }}>
+          <div style={{ maxWidth: "1680px", margin: "0 auto", width: "100%" }}>
             <ErrorBoundary>
-              <DisasterPredictor region={region} villages={villages} sites={sites} />
+              <DisasterPredictor
+                region={region}
+                villages={villages}
+                sites={sites}
+                hazardZones={hazardZones}
+                disasterType={disasterType}
+                disasterLabel={selectedDisasterMeta?.label}
+                hazardLoading={hazardLoading}
+                hazardUnavailableMessage={hazardError}
+                villageBoundaries={villageBoundaries}
+                siteBoundaries={siteBoundaries}
+                routeGeometry={routeGeometry}
+                routeScores={routeScores}
+                recommendation={recommendation}
+                selectedVillage={selectedVillage}
+                onSelectVillage={handleSelectVillage}
+              />
             </ErrorBoundary>
           </div>
         )}
@@ -548,42 +594,7 @@ export default function App() {
         )}
       </main>
 
-      {/* 3. FIXED BOTTOM FOOTER (No white space below ever) */}
-      <footer
-        style={{
-          flexShrink: 0,
-          background: "#0F172A",
-          color: "#94A3B8",
-          padding: "7px 20px",
-          borderTop: "1px solid #1E293B",
-          fontSize: "0.75rem",
-          zIndex: 100,
-        }}
-      >
-        <div style={{ maxWidth: "1440px", margin: "0 auto", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "1rem", color: "#00E5FF" }}>⬡</span>
-            <strong style={{ color: "#FFFFFF", fontFamily: "var(--font-display)", fontSize: "0.85rem" }}>
-              AapdaDrishti 360
-            </strong>
-            <span style={{ color: "#475569" }}>·</span>
-          </div>
-
-          <div style={{ display: "flex", gap: "14px" }}>
-            <button onClick={() => setActiveTab("map")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Tactical Map</button>
-            <button onClick={() => setActiveTab("rescue")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Recorded Footage Review</button>
-            <button onClick={() => setActiveTab("predictor")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Disaster Predictor</button>
-            <button onClick={() => setActiveTab("matrix")} style={{ background: "none", border: "none", color: "#E2E8F0", cursor: "pointer", fontSize: "0.75rem" }}>Logic & Provenance</button>
-          </div>
-
-
-
-          <div style={{ color: "#64748B", fontSize: "0.7rem", fontFamily: "var(--font-mono)" }}>
-            Built for National Disaster Response Force & Ministry of Home Affairs
-          </div>
-        </div>
-      </footer>
-    </div>
+    </AppShell>
   );
 }
 

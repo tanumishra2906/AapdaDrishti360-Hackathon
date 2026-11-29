@@ -1,0 +1,284 @@
+.app-shell {
+  width: 100%;
+  height: 100vh;
+  min-height: 0;
+  background: #fff;
+}
+
+.app-sidebar {
+  position: fixed;
+  z-index: 10000;
+  inset: 0 auto 0 0;
+  display: flex;
+  width: 196px;
+  flex-direction: column;
+  padding: 20px 8px 18px;
+  color: #e8edf4;
+  background: #142b43;
+}
+
+.sidebar-brand {
+  display: flex;
+  min-height: 110px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.sidebar-brand-mark {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: #69a8ff;
+}
+
+.sidebar-brand-mark svg {
+  width: 42px;
+  height: 42px;
+}
+
+.sidebar-brand-name {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.sidebar-brand-number {
+  color: #75a8ff;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.mobile-brand-number {
+  color: #75a8ff;
+}
+
+.sidebar-navigation {
+  display: grid;
+  gap: 3px;
+  margin-top: 26px;
+}
+
+.sidebar-nav-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  gap: 11px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  color: #d3dce8;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.sidebar-nav-item::before {
+  position: absolute;
+  inset: 8px auto 8px 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: transparent;
+  content: "";
+}
+
+.sidebar-nav-item:hover {
+  color: #fff;
+  background: #1a3653;
+}
+
+.sidebar-nav-item.is-active {
+  color: #fff;
+  background: #1d3a59;
+  font-weight: 600;
+}
+
+.sidebar-nav-item.is-active::before {
+  background: #4b9bff;
+}
+
+.sidebar-nav-item svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+
+.sidebar-nav-item:focus-visible,
+.sidebar-region-select:focus-visible,
+.mobile-menu-button:focus-visible {
+  outline: 3px solid #92b8ff;
+  outline-offset: 2px;
+}
+
+.sidebar-footer {
+  display: grid;
+  gap: 13px;
+  margin-top: auto;
+  margin-bottom: 150px;
+  padding: 16px 7px 0;
+  border-top: 1px solid #38506b;
+}
+
+.sidebar-region {
+  display: grid;
+  gap: 8px;
+}
+
+.sidebar-section-label {
+  color: #d3dce8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sidebar-region-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid #627b97;
+  border-radius: 7px;
+  color: #fff;
+  background: #10263e;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+.sidebar-region-select option {
+  color: #142b43;
+  background: #fff;
+}
+
+.sidebar-connectivity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #f0f4f8;
+  font-size: 13px;
+}
+
+.sidebar-status-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #ed7474;
+}
+
+.sidebar-status-dot.is-connected {
+  background: #28b86f;
+}
+
+.sidebar-sync {
+  margin-top: -8px;
+  padding-left: 17px;
+  color: #c4cfdd;
+  font-size: 11px;
+}
+
+.app-workspace {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex-direction: column;
+  margin-left: 196px;
+  background: #fff;
+}
+
+.app-main {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  background: #f8fafc;
+}
+
+.app-main--map {
+  overflow: hidden;
+}
+
+.mobile-app-header {
+  display: none;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .app-sidebar {
+    z-index: 10000;
+    width: min(290px, calc(100vw - 54px));
+    padding-top: 20px;
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition: transform 180ms ease, visibility 180ms ease;
+  }
+
+  .app-sidebar.is-open {
+    visibility: visible;
+    transform: translateX(0);
+  }
+
+  .sidebar-backdrop {
+    position: fixed;
+    z-index: 9999;
+    inset: 0;
+    display: block;
+    border: 0;
+    background: rgba(7, 16, 29, 0.48);
+  }
+
+  .app-workspace {
+    height: 100%;
+    margin-left: 0;
+  }
+
+  .mobile-app-header {
+    display: flex;
+    height: 56px;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 12px;
+    padding: 0 15px;
+    border-bottom: 1px solid #e2e8f0;
+    color: #12233b;
+    background: #fff;
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .mobile-menu-button {
+    display: grid;
+    width: 38px;
+    height: 38px;
+    place-items: center;
+    border: 1px solid #d5dce5;
+    border-radius: 5px;
+    color: #1c304a;
+    background: #fff;
+  }
+
+  .mobile-menu-button svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+@media (max-height: 720px) {
+  .sidebar-footer {
+    margin-bottom: 24px;
+  }
+}

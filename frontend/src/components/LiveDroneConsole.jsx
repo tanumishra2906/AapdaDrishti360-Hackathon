@@ -133,9 +133,16 @@ function formatTimestamp(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
-export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatched, onCasesProcessed, onReviewsChanged, onMissionsChanged }) {
+export default function LiveDroneConsole({
+  region = "uttarakhand",
+  initialMode = "upload",
+  onCaseDispatched,
+  onCasesProcessed,
+  onReviewsChanged,
+  onMissionsChanged,
+}) {
   const initialFeedList = DEMO_FEEDS[region] || DEMO_FEEDS.uttarakhand;
-  const [consoleMode, setConsoleMode] = useState("upload");
+  const [consoleMode, setConsoleMode] = useState(initialMode === "demo" ? "demo" : "upload");
   const [disasterType, setDisasterType] = useState("flood");
   const [baseLat, setBaseLat] = useState("");
   const [baseLon, setBaseLon] = useState("");
@@ -198,7 +205,6 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
   const responderCount = uploadCases.filter((item) => (
     getReviewStatus(item, reviews, missions) === CASE_STATUSES.RESPONDER
   )).length;
-
   useEffect(() => {
     onCasesProcessedRef.current = onCasesProcessed;
     onCaseDispatchedRef.current = onCaseDispatched;
@@ -238,7 +244,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
           stopPolling();
         }
         if (latest.status === "failed") {
-          setUploadError(latest.error || "Video processing failed.");
+          setUploadError(latest.error || "Media processing failed.");
         }
       } catch (error) {
         if (active) {
@@ -258,15 +264,15 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
 
   const handleUpload = async (event) => {
     event.preventDefault();
-    const videoFile = fileInputRef.current?.files?.[0];
-    if (!videoFile || uploadInProgress.current) return;
-    const extension = videoFile.name.split(".").pop()?.toLowerCase();
+    const mediaFile = fileInputRef.current?.files?.[0];
+    if (!mediaFile || uploadInProgress.current) return;
+    const extension = mediaFile.name.split(".").pop()?.toLowerCase();
     if (!["mp4", "mov", "avi"].includes(extension)) {
-      setUploadError("Choose an MP4, MOV, or AVI file.");
+      setUploadError("Choose an MP4, MOV, or AVI video file.");
       return;
     }
-    if (videoFile.size === 0 || videoFile.size > 100 * 1024 * 1024) {
-      setUploadError(videoFile.size === 0 ? "The selected video is empty." : "Video must be 100 MB or smaller.");
+    if (mediaFile.size === 0 || mediaFile.size > 100 * 1024 * 1024) {
+      setUploadError(mediaFile.size === 0 ? "The selected media file is empty." : "Media must be 100 MB or smaller.");
       return;
     }
     if ((baseLat.trim() && !baseLon.trim()) || (!baseLat.trim() && baseLon.trim())) {
@@ -277,14 +283,15 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
     uploadInProgress.current = true;
     setUploadError("");
     setStorageError("");
-    setSelectedFileName(videoFile.name);
+    setSelectedFileName(mediaFile.name);
     setUploadCases([]);
     setSelectedCaseId("");
     handledJobId.current = "";
     setJob({ status: "uploading", stage: "Uploading" });
     const formData = new FormData();
-    formData.append("video", videoFile);
+    formData.append("video", mediaFile);
     formData.append("disaster_type", disasterType);
+    formData.append("region", region);
     if (baseLat.trim()) formData.append("base_lat", baseLat.trim());
     if (baseLon.trim()) formData.append("base_lon", baseLon.trim());
     if (altitude.trim()) formData.append("altitude_m", altitude.trim());
@@ -552,7 +559,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                 </select>
               </label>
               <label className="ai-video-file-field" style={fieldLabel}>
-                Recorded video · MP4, MOV or AVI · max 100 MB
+                Recorded drone video · max 100 MB
                 <input ref={fileInputRef} type="file" accept=".mp4,.mov,.avi,video/mp4,video/quicktime,video/x-msvideo" required onChange={(event) => setSelectedFileName(event.target.files?.[0]?.name || "")} style={fieldInput} disabled={Boolean(processingBusy)} />
               </label>
               <button type="submit" disabled={Boolean(processingBusy)} style={{ ...primaryButton(processingBusy), minHeight: 40 }}>
@@ -616,12 +623,12 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                         {processingBusy ? (
                           <>
                             <span style={{ display: "block", width: 30, height: 30, border: "3px solid #334155", borderTopColor: "#38BDF8", borderRadius: "50%", margin: "0 auto 12px", animation: "tacticalAiSpin .8s linear infinite" }} />
-                            {processingStatus} · {selectedFileName || "Uploading video"}
+                            {processingStatus} · {selectedFileName || "Uploading media"}
                           </>
                         ) : job?.status === "failed" ? (
-                          uploadError || job.error || "Video processing failed."
+                          uploadError || job.error || "Media processing failed."
                         ) : (
-                          <>RECORDED VIDEO MONITOR<br /><span>Select and analyze a video to review its detections.</span></>
+                          <>DRONE VIDEO MONITOR<br /><span>Select and analyze a recorded video to review person detections.</span></>
                         )}
                       </div>
                     </div>
@@ -629,7 +636,7 @@ export default function LiveDroneConsole({ region = "uttarakhand", onCaseDispatc
                 </div>
                 <div className="ai-video-footer">
                   <span title={selectedFileName}>{selectedFileName || "No video selected"}</span>
-                  <span>{job?.status === "completed" ? `${uploadCases.length} ${uploadCases.length === 1 ? "case" : "cases"}${job.processing_time_seconds != null && Number.isFinite(Number(job.processing_time_seconds)) ? ` · ${job.processing_time_seconds}s` : ""}` : `${uploadCases.length} cases`}</span>
+                  <span>{job?.status === "completed" ? `${uploadCases.length} ${uploadCases.length === 1 ? "rescue case" : "rescue cases"}${job.processing_time_seconds != null && Number.isFinite(Number(job.processing_time_seconds)) ? ` · ${job.processing_time_seconds}s` : ""}` : `${uploadCases.length} cases`}</span>
                   <span>AI detections require human verification.</span>
                 </div>
               </section>

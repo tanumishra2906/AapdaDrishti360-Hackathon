@@ -1,12 +1,14 @@
 // src/components/DisasterPredictor.jsx
 import React, { useState, useMemo } from "react";
 import ProvenanceBadge from "./ProvenanceBadge";
+import MapView from "./MapView";
+import "./DisasterPredictor.css";
 
 const PRESETS = {
   uttarakhand: [
     {
       id: "cloudburst",
-      label: "⛰️ Cloudburst & Debris Flow Surge",
+      label: "Cloudburst & Debris Flow Surge",
       desc: "Extreme Himalayan precipitation with high slope saturation on NH-107 corridor",
       rainfall: 135,
       wind: 45,
@@ -15,7 +17,7 @@ const PRESETS = {
     },
     {
       id: "glof",
-      label: "❄️ GLOF (Glacial Lake Outburst)",
+      label: "GLOF (Glacial Lake Outburst)",
       desc: "Rapid glacial moraine breach triggering sudden valley flash flooding",
       rainfall: 60,
       wind: 30,
@@ -26,7 +28,7 @@ const PRESETS = {
   odisha: [
     {
       id: "super_cyclone",
-      label: "🌊 Category 4 Super Cyclone",
+      label: "Category 4 Super Cyclone",
       desc: "Severe coastal storm surge and catastrophic wind gust inundation",
       rainfall: 160,
       wind: 195,
@@ -35,7 +37,7 @@ const PRESETS = {
     },
     {
       id: "monsoon_flood",
-      label: "🌧️ Continuous River Basin Flood",
+      label: "Continuous River Basin Flood",
       desc: "Prolonged Mahanadi/Devi river backwater flooding in low-lying villages",
       rainfall: 110,
       wind: 65,
@@ -45,7 +47,23 @@ const PRESETS = {
   ],
 };
 
-export default function DisasterPredictor({ region = "uttarakhand", villages = [], sites = [] }) {
+export default function DisasterPredictor({
+  region = "uttarakhand",
+  villages = [],
+  sites = [],
+  hazardZones,
+  disasterType,
+  disasterLabel,
+  hazardLoading = false,
+  hazardUnavailableMessage,
+  villageBoundaries,
+  siteBoundaries,
+  routeGeometry,
+  routeScores,
+  recommendation,
+  selectedVillage,
+  onSelectVillage,
+}) {
   // Simulation Sliders State
   const [rainfall, setRainfall] = useState(region === "uttarakhand" ? 115 : 140); // mm/hr
   const [windSpeed, setWindSpeed] = useState(region === "uttarakhand" ? 50 : 175); // km/h
@@ -173,25 +191,24 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
   }, [impactMetrics.displacedPopulation, forecastDays, surgeHeight, impactMetrics.roadSeveranceKm]);
 
   return (
-    <div style={{ maxWidth: "1440px", margin: "0 auto", width: "100%", paddingBottom: "20px" }}>
+    <div className="disaster-predictor">
       {/* Top Header & Overview */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "14px", marginBottom: "16px" }}>
+      <div className="predictor-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "14px", marginBottom: "16px" }}>
         <div>
-          <div className="eyebrow" style={{ color: "var(--accent-blue)", marginBottom: "4px" }}>
-            Predictive Disaster Intelligence & Supply Logistics
-          </div>
-          <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.6rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
-            🔮 Multi-Hazard Disaster Predictor & Sphere-Standard Inventory Engine
+          <h2 className="predictor-title" style={{ fontFamily: "var(--font-display)", fontSize: "1.6rem", fontWeight: 700, margin: 0, color: "var(--text-headline)" }}>
+            Disaster Predictor &amp; Relief Planning
           </h2>
-          <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", margin: "4px 0 0", maxWidth: "880px", lineHeight: "1.45" }}>
-            Simulate incoming meteorological hazard intensities, calculate expected infrastructure severance and vulnerable population displacements, and automatically project Sphere-standard emergency relief supply requirements before impact.
+          <p className="predictor-subtitle" style={{ fontSize: "0.82rem", color: "var(--text-secondary)", margin: "4px 0 0", maxWidth: "880px", lineHeight: "1.45" }}>
+            Adjust hazard conditions to review projected impacts and Sphere-standard relief needs for the selected region.
           </p>
         </div>
 
         {/* Action Controls */}
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+        <div className="predictor-header-actions" style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
           <button
+            type="button"
             onClick={() => setShowManifestModal(true)}
+            className="predictor-primary-action"
             style={{
               padding: "8px 16px",
               background: "#0F172A",
@@ -207,13 +224,14 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
               gap: "6px",
             }}
           >
-            📋 Generate NDMA Supply Requisition
+            Generate NDMA Supply Requisition
           </button>
         </div>
       </div>
 
       {/* Preset Scenario Quick Selectors */}
       <div
+        className="predictor-presets"
         style={{
           background: "#FFFFFF",
           border: "1px solid var(--border)",
@@ -228,7 +246,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           gap: "12px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div className="predictor-preset-list" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <span className="eyebrow" style={{ color: "var(--text-headline)", fontSize: "0.72rem" }}>
             Scenario Presets:
           </span>
@@ -236,6 +254,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
             <button
               key={p.id}
               onClick={() => applyPreset(p)}
+              className={`predictor-preset-button${activePreset === p.id ? " is-active" : ""}`}
               style={{
                 padding: "6px 12px",
                 borderRadius: "var(--radius-sm)",
@@ -252,6 +271,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
             </button>
           ))}
           <button
+            className={`predictor-preset-button${activePreset === "baseline" ? " is-active" : ""}`}
             onClick={() => {
               setActivePreset("baseline");
               setRainfall(40);
@@ -269,15 +289,16 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
               cursor: "pointer",
             }}
           >
-            🔄 Baseline / Moderate
+            Baseline / Moderate
           </button>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div className="predictor-buffer-control" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
             Relief Buffer Window:
           </span>
           <select
+            aria-label="Relief buffer duration"
             value={forecastDays}
             onChange={(e) => setForecastDays(Number(e.target.value))}
             style={{
@@ -297,10 +318,10 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
         </div>
       </div>
 
-      {/* Main Grid: Controls Left + Predicted Impact Right */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1.35fr", gap: "16px", marginBottom: "16px" }}>
-        {/* Left Column: Interactive Multi-Hazard Sliders */}
+      {/* Hazard Inputs */}
+      <div className="predictor-input-section">
         <div
+          className="predictor-panel predictor-input-panel"
           style={{
             background: "#FFFFFF",
             border: "1px solid var(--border)",
@@ -311,24 +332,27 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
             <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.05rem", margin: 0, color: "var(--text-headline)" }}>
-              ⚡ Meteorological & Terrain Input Sliders
+              Hazard inputs
             </h3>
             <span className="mono" style={{ fontSize: "0.72rem", color: "var(--accent-blue)", background: "var(--bg-tertiary)", padding: "2px 8px", borderRadius: "4px", fontWeight: 700 }}>
               Live Model
             </span>
           </div>
 
+          <div className="predictor-hazard-grid">
           {/* Slider 1: Rainfall Intensity */}
-          <div style={{ marginBottom: "16px" }}>
+          <div className="predictor-slider" style={{ marginBottom: "16px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
-              <label style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
-                🌧️ Rainfall Precipitation Intensity
+              <label htmlFor="predictor-rainfall" style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
+                Rainfall Precipitation Intensity
               </label>
               <span className="mono" style={{ fontSize: "0.85rem", fontWeight: 800, color: rainfall > 100 ? "var(--red-zone)" : "var(--accent-blue)" }}>
                 {rainfall} mm/hr
               </span>
             </div>
             <input
+              id="predictor-rainfall"
+              aria-label="Rainfall precipitation intensity"
               type="range"
               min="10"
               max="200"
@@ -340,7 +364,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
               }}
               style={{ width: "100%", accentColor: rainfall > 100 ? "#DC2626" : "#0284C7", cursor: "pointer" }}
             />
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
+            <div className="predictor-thresholds" style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
               <span>10 mm/hr (Light)</span>
               <span>100 mm/hr (Cloudburst Threshold)</span>
               <span>200 mm/hr (Extreme)</span>
@@ -348,16 +372,18 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Slider 2: Sustained Wind Speed */}
-          <div style={{ marginBottom: "16px" }}>
+          <div className="predictor-slider" style={{ marginBottom: "16px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
-              <label style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
-                💨 Sustained Gale / Cyclone Wind Speed
+              <label htmlFor="predictor-wind" style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
+                Sustained Gale / Cyclone Wind Speed
               </label>
               <span className="mono" style={{ fontSize: "0.85rem", fontWeight: 800, color: windSpeed > 130 ? "var(--red-zone)" : "var(--accent-blue)" }}>
                 {windSpeed} km/h
               </span>
             </div>
             <input
+              id="predictor-wind"
+              aria-label="Sustained gale or cyclone wind speed"
               type="range"
               min="20"
               max="250"
@@ -369,7 +395,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
               }}
               style={{ width: "100%", accentColor: windSpeed > 130 ? "#DC2626" : "#0284C7", cursor: "pointer" }}
             />
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
+            <div className="predictor-thresholds" style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
               <span>20 km/h</span>
               <span>120 km/h (Cat 1)</span>
               <span>220+ km/h (Super Cyclone)</span>
@@ -377,16 +403,18 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Slider 3: Flood / Storm Surge Height */}
-          <div style={{ marginBottom: "16px" }}>
+          <div className="predictor-slider" style={{ marginBottom: "16px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
-              <label style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
-                🌊 Riverine / Storm Inundation Surge
+              <label htmlFor="predictor-surge" style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
+                Riverine / Storm Inundation Surge
               </label>
               <span className="mono" style={{ fontSize: "0.85rem", fontWeight: 800, color: surgeHeight > 3.5 ? "var(--red-zone)" : "var(--accent-blue)" }}>
                 {surgeHeight} meters
               </span>
             </div>
             <input
+              id="predictor-surge"
+              aria-label="Riverine or storm inundation surge"
               type="range"
               min="0.5"
               max="8.0"
@@ -398,7 +426,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
               }}
               style={{ width: "100%", accentColor: surgeHeight > 3.5 ? "#DC2626" : "#0284C7", cursor: "pointer" }}
             />
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
+            <div className="predictor-thresholds" style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
               <span>0.5 m (Bankfull)</span>
               <span>3.0 m (Major Inundation)</span>
               <span>8.0 m (Catastrophic)</span>
@@ -406,16 +434,18 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Slider 4: Soil Saturation / Landslide Index */}
-          <div>
+          <div className="predictor-slider">
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
-              <label style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
-                ⛰️ Mountain Soil Moisture / Saturation Index
+              <label htmlFor="predictor-saturation" style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-headline)" }}>
+                Mountain Soil Moisture / Saturation Index
               </label>
               <span className="mono" style={{ fontSize: "0.85rem", fontWeight: 800, color: soilSaturation > 85 ? "var(--red-zone)" : "var(--accent-blue)" }}>
                 {soilSaturation}%
               </span>
             </div>
             <input
+              id="predictor-saturation"
+              aria-label="Mountain soil moisture or saturation index"
               type="range"
               min="20"
               max="100"
@@ -427,16 +457,50 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
               }}
               style={{ width: "100%", accentColor: soilSaturation > 85 ? "#DC2626" : "#0284C7", cursor: "pointer" }}
             />
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
+            <div className="predictor-thresholds" style={{ display: "flex", justifyContent: "space-between", fontSize: "0.68rem", color: "var(--text-muted)" }}>
               <span>20% (Dry)</span>
               <span>80% (Mudflow Threshold)</span>
               <span>100% (Liquefaction)</span>
             </div>
           </div>
+          </div>
         </div>
 
-        {/* Right Column: Predicted Impact & Vulnerability Analysis */}
-        <div
+      </div>
+
+      {/* Main Workspace: Map and Impact Assessment */}
+      <div className="predictor-impact-workspace">
+        <section className="predictor-panel predictor-map-panel" aria-label="Regional impact map">
+          <div className="predictor-map-heading">
+            <div>
+              <h3>Regional impact map</h3>
+              <p>Hazard zones, villages, and relief sites for {region === "odisha" ? "Odisha" : "Uttarakhand"}</p>
+            </div>
+          </div>
+          <div className="predictor-map-frame">
+            <MapView
+              region={region}
+              villages={villages}
+              sites={sites}
+              hazardZones={hazardZones}
+              disasterType={disasterType}
+              disasterLabel={disasterLabel}
+              hazardLoading={hazardLoading}
+              hazardUnavailableMessage={hazardUnavailableMessage}
+              villageBoundaries={villageBoundaries}
+              siteBoundaries={siteBoundaries}
+              routeGeometry={routeGeometry}
+              routeScores={routeScores}
+              recommendation={recommendation}
+              selectedVillage={selectedVillage}
+              onSelectVillage={onSelectVillage}
+            />
+          </div>
+        </section>
+
+        <section
+          className="predictor-panel predictor-impact-panel"
+          aria-labelledby="predictor-impact-title"
           style={{
             background: "#FFFFFF",
             border: "1px solid var(--border)",
@@ -448,105 +512,97 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
             justifyContent: "space-between",
           }}
         >
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <div>
-                <div className="eyebrow" style={{ color: "var(--text-muted)" }}>Impact Assessment</div>
-                <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.1rem", margin: 0, color: "var(--text-headline)" }}>
-                  Projected Severity: <span style={{ color: impactMetrics.riskColor }}>{impactMetrics.riskLevel}</span>
-                </h3>
-              </div>
-              <ProvenanceBadge source="Census 2011 & GSI DEM" type="verified" />
-            </div>
-
-            {/* 4 Impact Stat Cards */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "10px", marginBottom: "14px" }}>
-              <div style={{ background: "var(--bg-secondary)", padding: "10px 12px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>Displaced Pop</div>
-                <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "var(--red-zone)", fontFamily: "var(--font-display)" }} className="mono">
-                  {impactMetrics.displacedPopulation.toLocaleString()}
-                </div>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-secondary)" }}>
-                  {impactMetrics.displacementRate}% of total
-                </div>
-              </div>
-
-              <div style={{ background: "var(--bg-secondary)", padding: "10px 12px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>Bridges at Risk</div>
-                <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "var(--warning)", fontFamily: "var(--font-display)" }} className="mono">
-                  {impactMetrics.bridgesAtRisk} SPOFs
-                </div>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-secondary)" }}>
-                  Critical choke points
-                </div>
-              </div>
-
-              <div style={{ background: "var(--bg-secondary)", padding: "10px 12px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>Road Blockage</div>
-                <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "var(--accent-blue)", fontFamily: "var(--font-display)" }} className="mono">
-                  {impactMetrics.roadSeveranceKm} km
-                </div>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-secondary)" }}>
-                  Corridors cut off
-                </div>
-              </div>
-
-              <div style={{ background: "var(--bg-secondary)", padding: "10px 12px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>Evacuation Window</div>
-                <div style={{ fontSize: "1.25rem", fontWeight: 800, color: impactMetrics.evacuationWindowHours < 4 ? "var(--red-zone)" : "var(--safe)", fontFamily: "var(--font-display)" }} className="mono">
-                  ⏱️ {impactMetrics.evacuationWindowHours}h
-                </div>
-                <div style={{ fontSize: "0.68rem", color: "var(--text-secondary)" }}>
-                  Before total impasse
-                </div>
-              </div>
-            </div>
-
-            {/* Vulnerable Demographic Breakdown Radar */}
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: "12px" }}>
-              <div className="eyebrow" style={{ color: "var(--accent-blue)", marginBottom: "8px" }}>
-                High-Priority Vulnerable Demographics (Census Ground-Truth)
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "8px" }}>
-                <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", padding: "8px 10px", borderRadius: "var(--radius-sm)" }}>
-                  <div style={{ fontSize: "0.7rem", color: "#991B1B", fontWeight: 600 }}>👶 Infants (&lt;5 yrs)</div>
-                  <div style={{ fontSize: "1rem", fontWeight: 800, color: "#DC2626" }} className="mono">
-                    {impactMetrics.infantsCount.toLocaleString()}
-                  </div>
-                  <div style={{ fontSize: "0.65rem", color: "#B91C1C" }}>Requires baby formula & diapers</div>
-                </div>
-
-                <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", padding: "8px 10px", borderRadius: "var(--radius-sm)" }}>
-                  <div style={{ fontSize: "0.7rem", color: "#92400E", fontWeight: 600 }}>👵 Elderly (&gt;65 yrs)</div>
-                  <div style={{ fontSize: "1rem", fontWeight: 800, color: "#D97706" }} className="mono">
-                    {impactMetrics.elderlyCount.toLocaleString()}
-                  </div>
-                  <div style={{ fontSize: "0.65rem", color: "#B45309" }}>Mobility assistance needed</div>
-                </div>
-
-                <div style={{ background: "#FDF4FF", border: "1px solid #F0ABFC", padding: "8px 10px", borderRadius: "var(--radius-sm)" }}>
-                  <div style={{ fontSize: "0.7rem", color: "#86198F", fontWeight: 600 }}>🤰 Pregnant / Lactating</div>
-                  <div style={{ fontSize: "1rem", fontWeight: 800, color: "#C026D3" }} className="mono">
-                    {impactMetrics.pregnantWomen.toLocaleString()}
-                  </div>
-                  <div style={{ fontSize: "0.65rem", color: "#A21CAF" }}>Maternal care kits</div>
-                </div>
-
-                <div style={{ background: "#EFF6FF", border: "1px solid #BFDBFE", padding: "8px 10px", borderRadius: "var(--radius-sm)" }}>
-                  <div style={{ fontSize: "0.7rem", color: "#1E40AF", fontWeight: 600 }}>🏥 Critical Medical</div>
-                  <div style={{ fontSize: "1rem", fontWeight: 800, color: "#2563EB" }} className="mono">
-                    {impactMetrics.criticalMedical.toLocaleString()}
-                  </div>
-                  <div style={{ fontSize: "0.65rem", color: "#1D4ED8" }}>Oxygen & dialysis dependent</div>
-                </div>
-              </div>
-            </div>
+          <div className="predictor-assessment-header">
+            <h3 id="predictor-impact-title">Impact assessment</h3>
+            <ProvenanceBadge source="Census 2011 & GSI DEM" type="verified" />
           </div>
-        </div>
+
+          <section className="predictor-severity-section" aria-labelledby="predictor-severity-title">
+            <h4 id="predictor-severity-title">Overall severity</h4>
+            <div className="predictor-severity-readout">
+              <span className="predictor-severity-indicator" style={{ backgroundColor: impactMetrics.riskColor }} />
+              <div>
+                <strong style={{ color: impactMetrics.riskColor }}>{impactMetrics.riskLevel}</strong>
+                <p>Combined rainfall, wind, surge, and saturation estimate</p>
+              </div>
+            </div>
+          </section>
+
+          <section className="predictor-metrics-section" aria-labelledby="predictor-metrics-title">
+            <h4 id="predictor-metrics-title">Key impact metrics</h4>
+            <div className="predictor-impact-metrics">
+              <div className="predictor-metric">
+                <span className="predictor-metric-label">Displaced population</span>
+                <strong className="predictor-metric-value metric-danger">{impactMetrics.displacedPopulation.toLocaleString()}</strong>
+                <span className="predictor-metric-note">{impactMetrics.displacementRate}% of total population</span>
+              </div>
+              <div className="predictor-metric">
+                <span className="predictor-metric-label">Bridges at risk</span>
+                <strong className="predictor-metric-value metric-warning">{impactMetrics.bridgesAtRisk}</strong>
+                <span className="predictor-metric-note">Critical choke points</span>
+              </div>
+              <div className="predictor-metric">
+                <span className="predictor-metric-label">Road blockage</span>
+                <strong className="predictor-metric-value metric-blue">{impactMetrics.roadSeveranceKm} km</strong>
+                <span className="predictor-metric-note">Estimated corridor severance</span>
+              </div>
+              <div className="predictor-metric">
+                <span className="predictor-metric-label">Evacuation window</span>
+                <strong className={`predictor-metric-value ${impactMetrics.evacuationWindowHours < 4 ? "metric-danger" : "metric-safe"}`}>
+                  {impactMetrics.evacuationWindowHours}h
+                </strong>
+                <span className="predictor-metric-note">Before total impasse</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="predictor-demographics-section" aria-labelledby="predictor-demographics-title">
+            <div className="predictor-demographics-heading">
+              <div>
+                <h4 id="predictor-demographics-title">Vulnerable demographics</h4>
+                <p>Census-based population estimates and assistance needs</p>
+              </div>
+            </div>
+            <div className="predictor-demographics-table-wrap">
+              <table className="predictor-demographics-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Category</th>
+                    <th scope="col">Population</th>
+                    <th scope="col">Assistance requirement</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row"><span className="demographic-indicator indicator-infants" />Infants (under 5)</th>
+                    <td className="mono">{impactMetrics.infantsCount.toLocaleString()}</td>
+                    <td>Baby formula and diapers</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><span className="demographic-indicator indicator-elderly" />Elderly (over 65)</th>
+                    <td className="mono">{impactMetrics.elderlyCount.toLocaleString()}</td>
+                    <td>Mobility assistance</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><span className="demographic-indicator indicator-maternal" />Pregnant / Lactating</th>
+                    <td className="mono">{impactMetrics.pregnantWomen.toLocaleString()}</td>
+                    <td>Maternal care kits</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><span className="demographic-indicator indicator-medical" />Critical Medical</th>
+                    <td className="mono">{impactMetrics.criticalMedical.toLocaleString()}</td>
+                    <td>Oxygen and dialysis support</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
       </div>
 
       {/* Sphere Standard Relief Inventory Logistics Demands Table */}
       <div
+        className="predictor-inventory-panel"
         style={{
           background: "#FFFFFF",
           border: "1px solid var(--border)",
@@ -555,13 +611,13 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           boxShadow: "var(--shadow-sm)",
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
+        <div className="predictor-inventory-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
           <div>
             <div className="eyebrow" style={{ color: "var(--safe)", marginBottom: "2px" }}>
               Humanitarian Charter Standards
             </div>
             <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.2rem", margin: 0, color: "var(--text-headline)" }}>
-              📦 Sphere-Standard Emergency Relief Inventory Forecaster ({forecastDays}-Day Operational Buffer)
+              Sphere-Standard Emergency Relief Inventory Forecaster ({forecastDays}-Day Operational Buffer)
             </h3>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -572,17 +628,16 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
         </div>
 
         {/* Inventory Demands Grid */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "14px" }}>
+        <div className="predictor-inventory-grid" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "14px" }}>
           {/* Card 1: Water & Hydration */}
-          <div style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
+          <div className="predictor-supply-card" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "1.2rem" }}>🚰</span>
-              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Potable Drinking Water</strong>
+              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Drinking Water</strong>
             </div>
-            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "var(--accent-blue)", marginBottom: "4px" }} className="mono">
+            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "var(--accent-blue)", marginBottom: "4px" }} className="mono predictor-supply-quantity">
               {(inventoryForecast.totalWaterLiters / 1000).toLocaleString()} <span style={{ fontSize: "0.85rem" }}>kL ({inventoryForecast.totalWaterLiters.toLocaleString()} Liters)</span>
             </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
+            <div className="predictor-supply-details" style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
               • Sphere Standard: <strong>15 L / person / day</strong><br />
               • Fleet Requirement: <strong>{inventoryForecast.waterTrucksNeeded} Water Tanker Bowsers (10kL)</strong><br />
               • Purification: <strong>{inventoryForecast.chlorineTabs.toLocaleString()} Chlorine Tablets</strong> (1 tab/20L)
@@ -590,15 +645,14 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Card 2: Emergency Food Rations */}
-          <div style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
+          <div className="predictor-supply-card" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "1.2rem" }}>🍞</span>
-              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>High-Energy Food Rations</strong>
+              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Food Rations</strong>
             </div>
-            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#D97706", marginBottom: "4px" }} className="mono">
+            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#D97706", marginBottom: "4px" }} className="mono predictor-supply-quantity">
               {inventoryForecast.rationTonnes} <span style={{ fontSize: "0.85rem" }}>Metric Tonnes</span>
             </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
+            <div className="predictor-supply-details" style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
               • Nutritional Standard: <strong>2,100 kcal / person / day</strong><br />
               • Ready-to-Eat (RTE) Meal Packets: <strong>{(impactMetrics.displacedPopulation * 2 * forecastDays).toLocaleString()} packs</strong><br />
               • Infant Formula Reserve: <strong>{Math.round(impactMetrics.infantsCount * 0.4 * forecastDays)} tins</strong>
@@ -606,15 +660,14 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Card 3: Emergency Shelter & Tarpaulins */}
-          <div style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
+          <div className="predictor-supply-card" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "1.2rem" }}>⛺</span>
               <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Shelter & Non-Food Items</strong>
             </div>
-            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "var(--safe)", marginBottom: "4px" }} className="mono">
+            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "var(--safe)", marginBottom: "4px" }} className="mono predictor-supply-quantity">
               {inventoryForecast.familyShelterKits.toLocaleString()} <span style={{ fontSize: "0.85rem" }}>Family Tents</span>
             </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
+            <div className="predictor-supply-details" style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
               • Minimum Covered Area: <strong>3.5 m² / person</strong><br />
               • Heavy-Duty Tarpaulins: <strong>{inventoryForecast.tarpaulinSheets.toLocaleString()} sheets</strong><br />
               • Thermal Blankets: <strong>{(impactMetrics.displacedPopulation * 2).toLocaleString()} units</strong>
@@ -622,15 +675,14 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Card 4: Medical & Epidemic Pre-emption */}
-          <div style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
+          <div className="predictor-supply-card" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "1.2rem" }}>💊</span>
-              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Emergency Medical Trauma</strong>
+              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Emergency Medical Supplies</strong>
             </div>
-            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "var(--red-zone)", marginBottom: "4px" }} className="mono">
+            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "var(--red-zone)", marginBottom: "4px" }} className="mono predictor-supply-quantity">
               {inventoryForecast.traumaKits} <span style={{ fontSize: "0.85rem" }}>Trauma Care Packs</span>
             </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
+            <div className="predictor-supply-details" style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
               • ORS Dehydration Sachets: <strong>{inventoryForecast.orsSachets.toLocaleString()} units</strong><br />
               • Anti-Venom Polyvalent Vials: <strong>{inventoryForecast.antiVenomVials} vials</strong><br />
               • IV Fluid Saline Units: <strong>{(impactMetrics.displacedPopulation * 0.15 * forecastDays).toFixed(0)} bags</strong>
@@ -638,15 +690,14 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Card 5: Sanitation & Bio-Toilets */}
-          <div style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
+          <div className="predictor-supply-card" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "1.2rem" }}>🚻</span>
-              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Sanitation & Camp Hygiene</strong>
+              <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Sanitation &amp; Hygiene</strong>
             </div>
-            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#4F46E5", marginBottom: "4px" }} className="mono">
+            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#4F46E5", marginBottom: "4px" }} className="mono predictor-supply-quantity">
               {inventoryForecast.bioToilets} <span style={{ fontSize: "0.85rem" }}>Mobile Bio-Toilets</span>
             </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
+            <div className="predictor-supply-details" style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
               • Sphere Ratio: <strong>1 Latrine / 20 Persons</strong><br />
               • Dignity & Menstrual Hygiene Kits: <strong>{Math.round(impactMetrics.displacedPopulation * 0.28).toLocaleString()} kits</strong><br />
               • Bleaching Powder / Disinfectant: <strong>{(impactMetrics.displacedPopulation * 0.05).toFixed(0)} kg/day</strong>
@@ -654,15 +705,14 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           </div>
 
           {/* Card 6: Tactical NDRF Rescue & Power */}
-          <div style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
+          <div className="predictor-supply-card" style={{ background: "var(--bg-secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: "14px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span style={{ fontSize: "1.2rem" }}>🚜</span>
               <strong style={{ fontSize: "0.9rem", color: "var(--text-headline)" }}>Heavy Rescue & Power Fleet</strong>
             </div>
-            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0F172A", marginBottom: "4px" }} className="mono">
+            <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0F172A", marginBottom: "4px" }} className="mono predictor-supply-quantity">
               {inventoryForecast.rescueBoats} <span style={{ fontSize: "0.85rem" }}>Rescue Boats (IRBs)</span>
             </div>
-            <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
+            <div className="predictor-supply-details" style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4" }}>
               • Earthmovers / JCB Backhoes: <strong>{inventoryForecast.jcbExcavators} units</strong><br />
               • Mobile Diesel Generators: <strong>{inventoryForecast.generatorsKva} kVA total</strong><br />
               • LoRa/VHF Radio Handsets: <strong>{inventoryForecast.vhfRadios} tactical radios</strong>
@@ -674,6 +724,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
       {/* Formal NDMA Supply Manifest Requisition Modal */}
       {showManifestModal && (
         <div
+          className="predictor-modal-backdrop"
           style={{
             position: "fixed",
             top: 0,
@@ -691,6 +742,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
           onClick={() => setShowManifestModal(false)}
         >
           <div
+            className="predictor-modal"
             style={{
               background: "#FFFFFF",
               borderRadius: "var(--radius-xl)",
@@ -704,7 +756,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "2px solid #0F172A", paddingBottom: "14px", marginBottom: "18px" }}>
+            <div className="predictor-modal-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "2px solid #0F172A", paddingBottom: "14px", marginBottom: "18px" }}>
               <div>
                 <div style={{ fontSize: "0.75rem", fontFamily: "var(--font-mono)", color: "#0284C7", fontWeight: 700 }}>
                   NATIONAL DISASTER MANAGEMENT AUTHORITY (NDMA) ·
@@ -717,6 +769,8 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close requisition manifest"
                 onClick={() => setShowManifestModal(false)}
                 style={{ background: "#F1F5F9", border: "none", borderRadius: "50%", width: "32px", height: "32px", cursor: "pointer", fontWeight: 700 }}
               >
@@ -725,7 +779,8 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
             </div>
 
             {/* Manifest Table */}
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem", marginBottom: "20px" }}>
+            <div className="predictor-manifest-table-wrap">
+            <table className="predictor-manifest-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem", marginBottom: "20px" }}>
               <thead>
                 <tr style={{ background: "#F8FAFC", borderBottom: "2px solid #E2E8F0", textAlign: "left" }}>
                   <th style={{ padding: "8px 10px" }}>Category</th>
@@ -773,14 +828,16 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
                 </tr>
               </tbody>
             </table>
+            </div>
 
             {/* Authorize Action */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div className="predictor-manifest-actions" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: "0.72rem", color: "#64748B" }}>
                 Authorized under Disaster Management Act, 2005.
               </span>
               <div style={{ display: "flex", gap: "8px" }}>
                 <button
+                  type="button"
                   onClick={() => window.print()}
                   style={{
                     padding: "8px 16px",
@@ -793,7 +850,7 @@ export default function DisasterPredictor({ region = "uttarakhand", villages = [
                     fontSize: "0.8rem",
                   }}
                 >
-                  🖨️ Print / Save PDF Manifest
+                  Print / Save PDF Manifest
                 </button>
               </div>
             </div>

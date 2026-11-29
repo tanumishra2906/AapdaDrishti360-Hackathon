@@ -80,10 +80,18 @@ def distance_score(row, max_km=70):
     score = max(MIN_SUBSCORE_FLOOR, 100 - (row["distance_km"] / max_km) * 100)
     return round(score, 1)
 
-def score_routes(village):
+def score_routes(village, disaster_type=None):
     routes = load_routes(village)
     if routes is None or routes.empty:
         return None
+
+    selected_disaster_type = None
+    if disaster_type is not None:
+        from regions.hazard_layers import selected_route_overlaps
+
+        routes, selected_disaster_type = selected_route_overlaps(
+            routes, PROC, village, disaster_type
+        )
 
     verification_log = load_verification_status()
     max_km = routes["distance_km"].max()
@@ -113,7 +121,7 @@ def score_routes(village):
             final_score = round(base_score * 0.85, 1)
             status_label = "UNVERIFIED - provisional"
 
-        results.append({
+        result = {
             "village": row["village"],
             "site": row["site"],
             "distance_km": row["distance_km"],
@@ -125,7 +133,10 @@ def score_routes(village):
             "verification_status": status_label,
             "verification_note": note,
             "route_feasibility_score": final_score,
-        })
+        }
+        if selected_disaster_type is not None:
+            result["disaster_type"] = selected_disaster_type
+        results.append(result)
 
     df = pd.DataFrame(results).sort_values("route_feasibility_score", ascending=False)
     return df

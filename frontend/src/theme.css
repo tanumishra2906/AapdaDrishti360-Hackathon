@@ -1587,6 +1587,262 @@ body {
   gap: 8px;
 }
 
+/* Drone road-condition review and Tactical Map overlay */
+.road-obstruction-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+  margin: 10px 0;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-left: 4px solid #64748B;
+  border-radius: var(--radius);
+  background: var(--bg-primary);
+}
+
+.road-obstruction-review.has-obstruction {
+  border-left-color: #F59E0B;
+}
+
+.road-obstruction-review-copy strong {
+  color: var(--text-headline);
+  text-transform: capitalize;
+}
+
+.road-obstruction-review-copy p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+}
+
+.road-obstruction-review-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  color: var(--text-secondary);
+  font: 0.68rem var(--font-mono);
+}
+
+.road-obstruction-location-warning,
+.road-obstruction-route-status {
+  font-weight: 700;
+  color: #92400E !important;
+}
+
+.road-obstruction-evidence-thumb {
+  width: 76px;
+  height: 52px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+
+.road-obstruction-map-button {
+  border: 0;
+  border-radius: 6px;
+  background: #0F172A;
+  color: #FFFFFF;
+  padding: 8px 10px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.road-condition-panel {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1001;
+  width: min(360px, calc(100% - 32px));
+  max-height: 58%;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(12px);
+  color: #334155;
+}
+
+.road-condition-panel-heading,
+.road-condition-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.road-condition-panel-heading strong {
+  color: #0F172A;
+  font-size: 0.94rem;
+}
+
+.road-condition-status {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #FEF3C7;
+  color: #92400E;
+  font: 700 0.65rem var(--font-mono);
+  text-transform: uppercase;
+}
+
+.road-condition-status.is-blocked {
+  background: #FEE2E2;
+  color: #991B1B;
+}
+
+.road-condition-select {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #FFFFFF;
+  font-size: 0.72rem;
+}
+
+.road-condition-reason {
+  margin: 8px 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.road-condition-metrics,
+.road-condition-route-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.road-condition-metrics span,
+.road-condition-route-grid span {
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid #E2E8F0;
+  border-radius: 6px;
+  background: #F8FAFC;
+  color: #0F172A;
+  font-size: 0.7rem;
+  overflow-wrap: anywhere;
+}
+
+.road-condition-metrics small,
+.road-condition-route-grid small {
+  display: block;
+  margin-bottom: 2px;
+  color: #64748B;
+  font-size: 0.6rem;
+  text-transform: uppercase;
+}
+
+.road-condition-warning,
+.road-condition-no-route,
+.road-condition-route-card {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+}
+
+.road-condition-warning,
+.road-condition-no-route {
+  border: 1px solid #F59E0B;
+  background: #FFFBEB;
+  color: #92400E;
+  font-weight: 700;
+}
+
+.road-condition-warning button {
+  display: block;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 5px;
+  padding: 6px 8px;
+  background: #92400E;
+  color: #FFFFFF;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.road-condition-warning small {
+  display: block;
+  margin-top: 5px;
+}
+
+.road-condition-route-card {
+  border: 1px solid #10B981;
+  background: #ECFDF5;
+}
+
+.road-condition-route-title {
+  margin-bottom: 3px;
+  color: #047857;
+  font: 800 0.66rem var(--font-mono);
+  text-transform: uppercase;
+}
+
+.road-condition-route-grid {
+  margin: 6px 0;
+}
+
+.road-condition-hazard-warning {
+  margin: 6px 0;
+  color: #92400E;
+  font-weight: 700;
+}
+
+.road-condition-evidence {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: #0369A1;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.road-condition-evidence img {
+  width: 66px;
+  height: 44px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.road-condition-actions {
+  margin-top: 9px;
+}
+
+.road-condition-actions button {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 8px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.road-condition-actions .is-confirm {
+  border-color: #047857;
+  background: #047857;
+  color: #FFFFFF;
+}
+
+.road-condition-actions .is-clear {
+  background: #FFFFFF;
+  color: #334155;
+}
+
+.road-condition-action-error {
+  margin: 7px 0 0;
+  color: #B91C1C;
+  font-size: 0.7rem;
+}
+
 /* Responsive Utilities */
 @media (max-width: 1024px) {
   .map-workspace-grid {
@@ -1598,6 +1854,16 @@ body {
 @media (max-width: 900px) {
   .drawer-toggle-btn {
     display: block !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .road-obstruction-review {
+    grid-template-columns: 1fr;
+  }
+
+  .road-condition-panel {
+    max-height: 48%;
   }
 }
 
